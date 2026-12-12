@@ -52,3 +52,65 @@ mod tests{
         assert_eq!(render(&[s],TranscriptFormat::Vtt),Err(TranscriptError::InvalidText));
     }
 }
+
+pub const SPEECH_SAMPLE_RATE:u32=16000;
+/// Bounded PCM chunks with absolute sample offsets. A backend must manage
+/// recognition context across chunks; these are not independent utterances.
+#[cfg(feature="ffmpeg")]
+pub fn stream_speech_pcm(input:&str,chunk_frames:usize,
+    mut sink:impl FnMut(u64,&[f32])->bool,mut keep_going:impl FnMut()->bool)
+    ->Result<u64,crate::ffmpeg::DecodeError>{
+    use crate::ffmpeg::{DecodeError,ChannelLayout,ResampleQuality,decode_f64_quality};
+    if !(1600..=480000).contains(&chunk_frames){return Err(DecodeError::InvalidArgument);}
+    if !keep_going(){return Err(DecodeError::Interrupted);}
+    let mut chunk=Vec::with_capacity(chunk_frames);
+    let mut offset=0u64;
+    decode_f64_quality(input,SPEECH_SAMPLE_RATE,ChannelLayout::standard(1).ok_or(DecodeError::InvalidArgument)?,ResampleQuality::Standard,|samples|{
+        for &sample in samples{
+            chunk.push(if sample.is_finite(){sample.clamp(-1.0,1.0) as f32}else{0.0});
+            if chunk.len()==chunk_frames{
+                if !keep_going()||!sink(offset,&chunk){return false;}
+                let Some(next)=offset.checked_add(chunk.len() as u64) else{return false;};
+                offset=next;
+                chunk.clear();
+            }
+        }
+        keep_going()
+    })?;
+    if !chunk.is_empty(){
+        if !keep_going()||!sink(offset,&chunk){return Err(DecodeError::Interrupted);}
+        offset=offset.checked_add(chunk.len() as u64).ok_or(DecodeError::InvalidArgument)?;
+    }
+    Ok(offset)
+}
+#[cfg(all(test,feature="ffmpeg"))]
+mod pcm_tests{
+    use super::*;
+    #[test]
+    fn speech_pcm_chunks_and_offsets(){
+        let dir=std::env::temp_dir().join(format!("convertit-speech-pcm-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let path=dir.join("input.wav");
+        let bytes=16000u32*2;
+        let mut wav=Vec::new();
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());wav.extend_from_slice(&32000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");wav.extend_from_slice(&bytes.to_le_bytes());
+        for _ in 0..16000{wav.extend_from_slice(&8192i16.to_le_bytes());}
+        std::fs::write(&path,wav).unwrap();
+        let mut chunks=Vec::new();
+        let total=stream_speech_pcm(path.to_str().unwrap(),3000,|offset,pcm|{
+            assert!(pcm.iter().all(|&x|(x-0.25).abs()<1e-6));
+            chunks.push((offset,pcm.len()));true
+        },||true).unwrap();
+        assert_eq!(total,16000);
+        assert_eq!(chunks,vec![(0,3000),(3000,3000),(6000,3000),(9000,3000),(12000,3000),(15000,1000)]);
+        assert!(stream_speech_pcm(path.to_str().unwrap(),3000,|_,_|false,||true).is_err());
+    }
+}
