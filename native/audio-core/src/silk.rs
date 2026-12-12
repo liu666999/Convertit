@@ -73,3 +73,37 @@ pub fn decode_wav_cancelable(mut input: impl Read, mut output: impl Write + Seek
     output.write_all(&size.to_le_bytes())?;
     output.flush()
 }
+
+#[cfg(all(test,not(target_os="android")))]
+mod packet_tests {
+    use super::*;
+    use std::io::Cursor;
+    extern "C" {fn convertit_silk_test_packet(pcm:*const i16,out:*mut u8,capacity:i32)->i32;}
+    fn packet()->Vec<u8>{
+        let pcm:Vec<i16>=(0..480).map(|i|(12000.0*(2.0*std::f64::consts::PI*440.0*i as f64/24000.0).sin()) as i16).collect();
+        let mut out=vec![0u8;1024];
+        let n=unsafe{convertit_silk_test_packet(pcm.as_ptr(),out.as_mut_ptr(),1024)};
+        assert!((1..=1024).contains(&n));
+        out.truncate(n as usize);out
+    }
+    #[test]
+    fn encoded_silk_framing_roundtrip(){
+        let p=packet();
+        let mut baseline=None;
+        for header in [b"#!SILK_V3".as_slice(),b"\x02#!SILK_V3".as_slice(),b"#!AMR\n\x02#!SILK_V3".as_slice()] {
+            let mut input=header.to_vec();
+            for _ in 0..10{input.extend_from_slice(&(p.len() as i16).to_le_bytes());input.extend_from_slice(&p);}
+            let mut output=Cursor::new(Vec::new());
+            decode_wav(input.as_slice(),&mut output).unwrap();
+            let wav=output.into_inner();
+            assert_eq!(&wav[..4],b"RIFF");
+            assert_eq!(wav.len(),44+480*2*10);
+            assert!(wav[44..].iter().any(|&x|x!=0));
+            if let Some(ref expected)=baseline{assert_eq!(&wav,expected);}else{baseline=Some(wav);}
+            let mut output=Cursor::new(Vec::new());
+            assert_eq!(decode_wav_cancelable(input.as_slice(),&mut output,||false).unwrap_err().kind(),io::ErrorKind::Interrupted);
+            input.pop();
+            assert!(decode_wav(input.as_slice(),Cursor::new(Vec::new())).is_err());
+        }
+    }
+}
