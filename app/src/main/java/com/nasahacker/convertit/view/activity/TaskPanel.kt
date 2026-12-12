@@ -17,19 +17,31 @@ import com.nasahacker.convertit.nativecore.TaskCenter
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }
     if (error != null) AlertDialog(onDismissRequest = { error = null },title = { Text("提示") },text = { Text(error.orEmpty()) },confirmButton = { TextButton(onClick = { error = null }) { Text("关闭") } })
-    Column(Modifier.fillMaxSize()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("任务中心", style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = { TaskCenter.cancelAll() }, enabled = jobs.any { !it.finished }) { Text("全部取消") }
-            TextButton(onClick = { TaskCenter.clearFinished() }) { Text("清除已结束") }
+    Column(Modifier.fillMaxSize(),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FeatureSection("任务中心","本地转换、拼接、识别与模型下载") {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(jobs.count { !it.finished }.toString(),style = MaterialTheme.typography.headlineMedium,color = MaterialTheme.colorScheme.primary)
+                    Text("运行及等待",style = MaterialTheme.typography.labelMedium)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(jobs.count { it.finished }.toString(),style = MaterialTheme.typography.headlineMedium)
+                    Text("已结束",style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Row {
+                TextButton(onClick = { TaskCenter.cancelAll() }, enabled = jobs.any { !it.finished }) { Text("全部取消") }
+                TextButton(onClick = { TaskCenter.clearFinished() },enabled = jobs.any { it.finished }) { Text("清除已结束") }
+            }
         }
-        Text("运行及等待：${jobs.count { !it.finished }} · 已结束：${jobs.count { it.finished }}")
+        if (jobs.isEmpty()) Text("暂无任务，处理音频后将在这里显示进度及结果。",color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(jobs.reversed(), key = { it.id }) { job ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(job.kind + " · " + job.title)
-                        Text(job.status)
+                Card(Modifier.fillMaxWidth(),shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
+                    Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(job.kind + " · " + job.title,style = MaterialTheme.typography.titleMedium)
+                        Text(job.status,style = MaterialTheme.typography.bodyMedium)
+                        if (!job.finished) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!job.finished) TextButton(onClick = { TaskCenter.cancel(job.id) }) { Text("取消") }
                         if (job.finished) TextButton(onClick = { TaskCenter.remove(job.id) }) { Text("删除记录") }
                         if (job.output?.format != null) Text("识别结果已保存，可在语音识别页面查看")

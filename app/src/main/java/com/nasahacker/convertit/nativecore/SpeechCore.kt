@@ -36,6 +36,8 @@ object SpeechCore {
         format: Format = Format.TXT, acceleration: Acceleration = Acceleration.AUTO, callback: Callback): String {
         require(input.isFile && model.isFile && threads in 1..64)
         require(engine != Engine.SHERPA || tokens?.isFile == true)
+        require(acceleration !in listOf(Acceleration.QNN_HTP,Acceleration.QNN_GPU) || engine == Engine.SHERPA) { "QNN requires SenseVoice" }
+        require(acceleration != Acceleration.VULKAN || engine == Engine.WHISPER) { "Vulkan requires Whisper" }
         System.loadLibrary("convertit_audio_core")
         return transcribeNative(input.absolutePath, model.absolutePath,
             tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,

@@ -27,6 +27,10 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms, backend)) } }
         try {
             checkActive()
+            if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
+                QnnRuntime.initialize(context)
+                check(request.acceleration in SpeechCore.available(request.engine)) { "QNN 后端未通过运行库检测，请重新检测或选择 CPU" }
+            }
             val lease = SpeechModels.acquire(context, request.modelId, request.engine)
             val model = lease.installed
             emit(Phase.IMPORTING)
