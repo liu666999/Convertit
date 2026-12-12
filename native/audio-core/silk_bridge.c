@@ -27,3 +27,28 @@ int convertit_silk_packet(void *state, const uint8_t *data, int len,
     }
     return -3;
 }
+
+/* Generates a single synthetic 20 ms packet for host regression tests. */
+#ifndef __ANDROID__
+int convertit_silk_test_packet(const int16_t *pcm, uint8_t *out, int capacity) {
+    SKP_int32 size=0;
+    SKP_SILK_SDK_EncControlStruct control={0};
+    if (!pcm || !out || capacity<1 || capacity>1024 ||
+        SKP_Silk_SDK_Get_Encoder_Size(&size) || size<=0) return -1;
+    void *state=calloc(1,(size_t)size);
+    if (!state) return -1;
+    int ret=SKP_Silk_SDK_InitEncoder(state,&control);
+    control.API_sampleRate=24000;
+    control.maxInternalSampleRate=24000;
+    control.packetSize=480;
+    control.bitRate=24000;
+    control.complexity=2;
+    control.useDTX=0;
+    control.useInBandFEC=0;
+    control.packetLossPercentage=0;
+    SKP_int16 n=(SKP_int16)capacity;
+    if (!ret) ret=SKP_Silk_SDK_Encode(state,&control,pcm,480,out,&n);
+    free(state);
+    return ret ? -1 : n;
+}
+#endif
