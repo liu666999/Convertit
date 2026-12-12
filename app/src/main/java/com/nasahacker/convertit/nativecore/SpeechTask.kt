@@ -25,15 +25,17 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms)) } }
         try {
             checkActive()
-            val model = SpeechModels.open(context, request.modelId, request.engine)
+            val lease = SpeechModels.acquire(context, request.modelId, request.engine)
+            val model = lease.installed
             emit(Phase.IMPORTING)
-            val text = AudioImport.importUri(context, request.source, ::active).use { input ->
+            val text = lease.use { AudioImport.importUri(context, request.source, ::active).use { input ->
                 emit(Phase.RECOGNIZING)
                 SpeechCore.transcribe(input.file, model.model, model.tokens, request.engine,
                     request.language, request.threads, request.format, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }
                     })
+            }
             }
             checkActive()
             emit(Phase.COMPLETED)

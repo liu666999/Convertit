@@ -24,8 +24,14 @@ import kotlinx.coroutines.withContext
 class ToolsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TaskCenter.initialize(applicationContext)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(colorScheme = when {
+                android.os.Build.VERSION.SDK_INT >= 31 && isSystemInDarkTheme() -> dynamicDarkColorScheme(this@ToolsActivity)
+                android.os.Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this@ToolsActivity)
+                isSystemInDarkTheme() -> darkColorScheme()
+                else -> lightColorScheme()
+            }) {
                 Surface(Modifier.fillMaxSize()) { Tools() }
             }
         }

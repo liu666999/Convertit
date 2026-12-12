@@ -141,10 +141,25 @@ object SpeechModels {
         } finally { stage.deleteRecursively() }
     }
 
-    /** Call only when no recognition task is using this model. */
+    private val leases = mutableMapOf<String, Int>()
+    @Synchronized fun acquire(context: Context, id: String, engine: SpeechCore.Engine): Lease {
+        val installed = open(context,id,engine)
+        leases[id] = (leases[id] ?: 0) + 1
+        return Lease(installed,id)
+    }
+    class Lease internal constructor(val installed: Installed, private val id: String) : java.io.Closeable {
+        private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        override fun close() { if (closed.compareAndSet(false,true)) release(id) }
+    }
+    @Synchronized private fun release(id: String) {
+        val count = leases[id] ?: return
+        if (count <= 1) leases.remove(id) else leases[id] = count - 1
+    }
+    /** Reject deletion while an inference worker holds a lease. */
     @Synchronized
     fun delete(context: Context, id: String): Boolean {
         validateId(id)
+        if ((leases[id] ?: 0) > 0) return false
         val dir = File(root(context), id)
         return dir.isDirectory && File(dir, "engine").isFile && dir.deleteRecursively()
     }
