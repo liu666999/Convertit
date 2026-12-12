@@ -191,3 +191,5 @@ pub extern "system" fn Java_com_convertit_asr_NativeSmoke_transcribe(
         other=>{let message=match other{Ok(Err(e))=>e,_=>"Native ASR panic".into()};let _=env.throw_new("java/lang/IllegalStateException",message);std::ptr::null_mut()}
     }
 }
+
+pub mod models;

@@ -17,3 +17,6 @@ sherpa = []
 
 [build-dependencies]
 cc = "1"
+
+[dependencies]
+sha2 = "0.10"
