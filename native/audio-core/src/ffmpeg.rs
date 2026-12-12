@@ -494,20 +494,22 @@ mod dither_tests {
 }
 
 extern "C" {
-    fn convertit_probe_extended(path: *const c_char, rate: *mut i32, channels: *mut i32,
-        duration: *mut i64, bits: *mut i32, kind: *mut i32) -> i32;
+    fn convertit_probe_layout(path: *const c_char, rate: *mut i32, channels: *mut i32,
+        duration: *mut i64, bits: *mut i32, kind: *mut i32, mask: *mut u64) -> i32;
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceInfo {
     pub audio: AudioInfo,
     pub depth: Option<WavDepth>,
     pub source_bits: Option<u32>,
+    pub channel_mask: Option<u64>,
 }
 pub fn probe_source(path: &str) -> Result<SourceInfo, i32> {
     let path = CString::new(path).map_err(|_| -22)?;
     let (mut rate, mut channels, mut duration, mut bits, mut kind) = (0,0,-1,0,0);
-    let ret = unsafe { convertit_probe_extended(path.as_ptr(), &mut rate, &mut channels,
-        &mut duration, &mut bits, &mut kind) };
+    let mut mask = 0u64;
+    let ret = unsafe { convertit_probe_layout(path.as_ptr(), &mut rate, &mut channels,
+        &mut duration, &mut bits, &mut kind, &mut mask) };
     if ret < 0 { return Err(ret); }
     if rate <= 0 || channels <= 0 { return Err(-22); }
     let depth = match (kind,bits) {
@@ -517,7 +519,8 @@ pub fn probe_source(path: &str) -> Result<SourceInfo, i32> {
     };
     Ok(SourceInfo { audio: AudioInfo { sample_rate: rate as u32, channels: channels as u32,
         duration_us: u64::try_from(duration).ok() }, depth,
-        source_bits: if bits > 0 {Some(bits as u32)} else {None} })
+        source_bits: if bits > 0 {Some(bits as u32)} else {None},
+        channel_mask: if mask != 0 && mask.count_ones() == channels as u32 {Some(mask)} else {None} })
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WavOptions {
@@ -542,7 +545,7 @@ mod source_tests {
     #[test]
     fn preserve_known_source() {
         let source = SourceInfo { audio: AudioInfo {sample_rate:96000,channels:2,duration_us:None},
-            depth:Some(WavDepth::F64),source_bits:Some(64) };
+            depth:Some(WavDepth::F64),source_bits:Some(64),channel_mask:Some(3) };
         let options = WavOptions {sample_rate:None,channels:None,depth:None};
         assert_eq!(options.resolve(&source).unwrap(),(96000,2,WavDepth::F64));
         let unknown = SourceInfo {depth:None,source_bits:None,..source};
@@ -569,5 +572,36 @@ mod surround_tests {
                 assert_eq!(CHANNEL_MASKS[channels as usize].count_ones(),channels);
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelLayout { pub mask: u32 }
+impl ChannelLayout {
+    pub fn from_mask(mask: u64) -> Option<Self> {
+        // WAVE_FORMAT_EXTENSIBLE standard speaker positions, up to eight channels.
+        if mask == 0 || mask & !0x3ffff != 0 || mask.count_ones() > 8 { return None; }
+        Some(Self { mask: mask as u32 })
+    }
+    pub fn standard(channels: u32) -> Option<Self> {
+        Self::from_mask(u64::from(*CHANNEL_MASKS.get(channels as usize)?))
+    }
+    pub fn channels(self) -> u32 { self.mask.count_ones() }
+    pub fn preserve(source: &SourceInfo) -> Option<Self> {
+        let layout = Self::from_mask(source.channel_mask?)?;
+        if layout.channels() == source.audio.channels { Some(layout) } else { None }
+    }
+}
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn distinguish_surround_layouts() {
+        let rear = ChannelLayout::from_mask(0x3f).unwrap();
+        let side = ChannelLayout::from_mask(0x60f).unwrap();
+        assert_eq!(rear.channels(),6);
+        assert_eq!(side.channels(),6);
+        assert_ne!(rear,side);
+        assert!(ChannelLayout::from_mask(1u64<<40).is_none());
     }
 }
