@@ -1,0 +1,38 @@
+//! SenseVoice offline backend. Cancellation is cooperative between calls.
+use super::{Language,RecognitionError};
+use std::ffi::{c_char,c_void,CStr,CString};
+use std::ptr::NonNull;
+extern "C" {
+    fn convertit_sherpa_open(model:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32)->*mut c_void;
+    fn convertit_sherpa_close(p:*mut c_void);
+    fn convertit_sherpa_run(p:*mut c_void,pcm:*const f32,n:i32,sink:extern "C" fn(*mut c_void,*const c_char)->i32,opaque:*mut c_void)->i32;
+}
+pub struct Context(NonNull<c_void>);
+impl Drop for Context{fn drop(&mut self){unsafe{convertit_sherpa_close(self.0.as_ptr())}}}
+extern "C" fn collect(p:*mut c_void,text:*const c_char)->i32{
+    if p.is_null()||text.is_null(){return -1;}
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let text=unsafe{CStr::from_ptr(text)}.to_str().map_err(|_|())?;
+        unsafe{*p.cast::<String>()=text.to_owned();}
+        Ok::<(),()>(())
+    })){Ok(Ok(()))=>0,_=>-1}
+}
+impl Context{
+    pub fn open(model:&str,tokens:&str,language:Language,threads:u32)->Result<Self,RecognitionError>{
+        if !(1..=64).contains(&threads)||!std::path::Path::new(model).is_file()||!std::path::Path::new(tokens).is_file(){return Err(RecognitionError::InvalidArgument);}
+        let m=CString::new(model).map_err(|_|RecognitionError::InvalidArgument)?;
+        let t=CString::new(tokens).map_err(|_|RecognitionError::InvalidArgument)?;
+        let l=CString::new(language.code()).unwrap();
+        NonNull::new(unsafe{convertit_sherpa_open(m.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32)}).map(Self).ok_or_else(||RecognitionError::Backend("SenseVoice model load failed".into()))
+    }
+    /// Text-only until model timestamp semantics are validated.
+    pub fn recognize_text(&mut self,pcm:&[f32],mut keep_going:impl FnMut()->bool)->Result<String,RecognitionError>{
+        if pcm.is_empty()||pcm.len()>480000||pcm.iter().any(|x|!x.is_finite()||x.abs()>1.0){return Err(RecognitionError::InvalidArgument);}
+        if !keep_going(){return Err(RecognitionError::Cancelled);}
+        let mut text=String::new();
+        let rc=unsafe{convertit_sherpa_run(self.0.as_ptr(),pcm.as_ptr(),pcm.len() as i32,collect,(&mut text as *mut String).cast())};
+        if !keep_going(){return Err(RecognitionError::Cancelled);}
+        if rc!=0{return Err(RecognitionError::Backend(format!("Sherpa error {rc}")));}
+        Ok(text)
+    }
+}

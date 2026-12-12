@@ -148,7 +148,7 @@ impl Recognizer for whisper::Context {
 }
 /// Explicit capability reporting: a planned backend is never reported as available.
 pub fn compiled_backend(kind:EngineKind)->bool{
-    match kind{EngineKind::Whisper=>cfg!(feature="whisper"),EngineKind::SherpaOnnx=>false}
+    match kind{EngineKind::Whisper=>cfg!(feature="whisper"),EngineKind::SherpaOnnx=>cfg!(feature="sherpa")}
 }
 #[cfg(test)]
 mod backend_tests {
@@ -156,7 +156,10 @@ mod backend_tests {
     #[test]
     fn reports_compiled_backends(){
         assert_eq!(compiled_backend(EngineKind::Whisper),cfg!(feature="whisper"));
-        assert!(!compiled_backend(EngineKind::SherpaOnnx));
+        assert_eq!(compiled_backend(EngineKind::SherpaOnnx),cfg!(feature="sherpa"));
         assert_eq!(Language::Chinese.code(),"zh");
     }
 }
+
+#[cfg(feature="sherpa")]
+pub mod sherpa;

@@ -28,6 +28,14 @@ fn main() {
         for lib in ["whisper","ggml","ggml-cpu","ggml-base"] {println!("cargo:rustc-link-lib=static={lib}");}
         println!("cargo:rustc-link-lib=m");
     }
+    println!("cargo:rerun-if-env-changed=SHERPA_PREFIX");
+    if env::var_os("CARGO_FEATURE_SHERPA").is_some() {
+        let prefix=PathBuf::from(env::var_os("SHERPA_PREFIX").expect("Set SHERPA_PREFIX to target-specific shared Sherpa-ONNX installation"));
+        println!("cargo:rerun-if-changed=sherpa_bridge.c");
+        cc::Build::new().include(prefix.join("include")).file("sherpa_bridge.c").compile("convertit_sherpa_bridge");
+        println!("cargo:rustc-link-search=native={}",prefix.join("lib").display());
+        println!("cargo:rustc-link-lib=dylib=sherpa-onnx-c-api");
+    }
     if env::var_os("CARGO_FEATURE_SILK").is_none() { return; }
     let root = PathBuf::from(env::var_os("SILK_SDK_DIR").expect("Set SILK_SDK_DIR to the pinned SDK silk directory"));
     let mut build = cc::Build::new();

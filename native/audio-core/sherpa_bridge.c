@@ -1,0 +1,32 @@
+#include "sherpa-onnx/c-api/c-api.h"
+#include <stdint.h>
+typedef int (*text_sink)(void *,const char *);
+const void *convertit_sherpa_open(const char *model,const char *tokens,const char *language,int32_t threads){
+    SherpaOnnxOfflineRecognizerConfig c={0};
+    c.feat_config.sample_rate=16000;
+    c.feat_config.feature_dim=80;
+    c.model_config.sense_voice.model=model;
+    c.model_config.sense_voice.language=language;
+    c.model_config.sense_voice.use_itn=1;
+    c.model_config.tokens=tokens;
+    c.model_config.num_threads=threads;
+    c.model_config.provider="cpu";
+    c.model_config.model_type="sense_voice";
+    c.decoding_method="greedy_search";
+    return SherpaOnnxCreateOfflineRecognizer(&c);
+}
+void convertit_sherpa_close(const void *p){
+    if(p)SherpaOnnxDestroyOfflineRecognizer(p);
+}
+int convertit_sherpa_run(const void *p,const float *pcm,int32_t n,text_sink sink,void *opaque){
+    if(!p||!pcm||n<=0||!sink)return -1;
+    const SherpaOnnxOfflineStream *stream=SherpaOnnxCreateOfflineStream(p);
+    if(!stream)return -2;
+    SherpaOnnxAcceptWaveformOffline(stream,16000,pcm,n);
+    SherpaOnnxDecodeOfflineStream(p,stream);
+    const SherpaOnnxOfflineRecognizerResult *result=SherpaOnnxGetOfflineStreamResult(stream);
+    int rc=result&&result->text?sink(opaque,result->text):-3;
+    if(result)SherpaOnnxDestroyOfflineRecognizerResult(result);
+    SherpaOnnxDestroyOfflineStream(stream);
+    return rc;
+}
