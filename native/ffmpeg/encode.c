@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <string.h>
 #include <stdint.h>
 #include <libavutil/mem.h>
 #include <libavformat/avformat.h>
@@ -79,7 +80,12 @@ static int configure_rate_control(AVCodecContext *ctx, enum AVCodecID id, int mo
     return 0;
 }
 
-static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating, int mode, int quality, const char *const *keys, const char *const *values, int count) {
+typedef struct {
+    const uint8_t *data;
+    int size, codec, width, height;
+} ConvertitCover;
+
+static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating, int mode, int quality, const char *const *keys, const char *const *values, int count, const ConvertitCover *covers, int cover_count) {
     if (!out || !path || rate < 8000 || rate > (bits ? 655350 : 192000) || channels < 1 || channels > (bits ? 8 : 2) || bitrate < 0 || bitrate > 1000000)
         return AVERROR(EINVAL);
     *out = NULL;
@@ -137,7 +143,32 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
         if (!keys[i] || !values[i] || !keys[i][0]) { ret=AVERROR(EINVAL); goto fail; }
         if ((ret=av_dict_set(tags,keys[i],values[i],0))<0) goto fail;
     }
+    if (cover_count<0 || cover_count>16 || (cover_count && (!covers || (format!=0 && format!=2)))) {ret=AVERROR(EINVAL);goto fail;}
+    for(int i=0;i<cover_count;++i){
+        const ConvertitCover *c=&covers[i];
+        if(!c->data || c->size<=0 || c->size>0xffff00 || c->width<=0 || c->height<=0 || (c->codec!=1 && c->codec!=2)){ret=AVERROR(EINVAL);goto fail;}
+        AVStream *pic=avformat_new_stream(e->fmt,NULL);
+        if(!pic){ret=AVERROR(ENOMEM);goto fail;}
+        pic->codecpar->codec_type=AVMEDIA_TYPE_VIDEO;
+        pic->codecpar->codec_id=c->codec==1?AV_CODEC_ID_MJPEG:AV_CODEC_ID_PNG;
+        pic->codecpar->width=c->width;pic->codecpar->height=c->height;
+        pic->disposition|=AV_DISPOSITION_ATTACHED_PIC;
+        pic->time_base=(AVRational){1,90000};
+        if((ret=av_dict_set(&pic->metadata,"comment",i==0?"Cover (front)":"Other",0))<0)goto fail;
+    }
     if ((ret = avformat_write_header(e->fmt, NULL)) < 0) goto fail;
+    for(int i=0;i<cover_count;++i){
+        AVPacket *pkt=av_packet_alloc();
+        if(!pkt){ret=AVERROR(ENOMEM);goto fail;}
+        ret=av_new_packet(pkt,covers[i].size);
+        if(ret>=0){
+            memcpy(pkt->data,covers[i].data,covers[i].size);
+            pkt->stream_index=i+1;pkt->pts=pkt->dts=0;pkt->flags=AV_PKT_FLAG_KEY;
+            ret=av_interleaved_write_frame(e->fmt,pkt);
+        }
+        av_packet_free(&pkt);
+        if(ret<0)goto fail;
+    }
     *out = e;
     return 0;
 fail:
@@ -174,10 +205,10 @@ int convertit_encoder_finish(Encoder *e) {
 }
 
 int convertit_encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0,0,0,NULL,NULL,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0,0,0,NULL,NULL,0,NULL,0);
 }
 int convertit_flac_open(Encoder **out, const char *path, int rate, int channels, int bits, uint64_t mask, int compression) {
-    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,NULL,NULL,0);
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,NULL,NULL,0,NULL,0);
 }
 int convertit_encoder_write(Encoder *e, const int16_t *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_S16) return AVERROR(EINVAL);
@@ -241,7 +272,7 @@ int convertit_lossy_capability_mode(int format, int rate, int channels, int bitr
 
 int convertit_lossy_open_f64(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
     if (format < 1 || format > 4 || bitrate <= 0) return AVERROR(EINVAL);
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,0,0,NULL,NULL,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,0,0,NULL,NULL,0,NULL,0);
 }
 int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_DBL) return AVERROR(EINVAL);
@@ -250,7 +281,7 @@ int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
 
 int convertit_lossy_open_mode(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int mode, int quality) {
     if (format < 1 || format > 4 || (mode == 0 && bitrate <= 0)) return AVERROR(EINVAL);
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality,NULL,NULL,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality,NULL,NULL,0,NULL,0);
 }
 
 int convertit_lossy_capability(int format, int rate, int channels, int bitrate) {
@@ -259,8 +290,15 @@ int convertit_lossy_capability(int format, int rate, int channels, int bitrate) 
 
 int convertit_lossy_open_tagged(Encoder **out,const char *path,int format,int rate,int channels,int bitrate,int mode,int quality,const char *const *keys,const char *const *values,int count) {
     if (format<1 || format>4 || (mode==0 && bitrate<=0)) return AVERROR(EINVAL);
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality,keys,values,count);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality,keys,values,count,NULL,0);
 }
 int convertit_flac_open_tagged(Encoder **out,const char *path,int rate,int channels,int bits,uint64_t mask,int compression,const char *const *keys,const char *const *values,int count) {
-    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,keys,values,count);
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,keys,values,count,NULL,0);
+}
+
+int convertit_flac_open_with_covers(Encoder **out,const char *path,int rate,int channels,int bits,uint64_t mask,int compression,const char *const *keys,const char *const *values,int count,const ConvertitCover *covers,int cover_count){
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,keys,values,count,covers,cover_count);
+}
+int convertit_m4a_open_with_covers(Encoder **out,const char *path,int rate,int channels,int bitrate,int mode,int quality,const char *const *keys,const char *const *values,int count,const ConvertitCover *covers,int cover_count){
+    return encoder_open(out,path,2,rate,channels,bitrate,0,0,0,1,mode,quality,keys,values,count,covers,cover_count);
 }
