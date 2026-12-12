@@ -373,11 +373,20 @@ pub fn decode_f64_quality<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, layou
         return Err(DecodeError::InvalidArgument);
     }
     let path = CString::new(path).map_err(|_| DecodeError::InvalidArgument)?;
+    let mut callback=callback;
+    let callback=|pcm:&[f64]|{
+        let ok=callback(pcm);
+        if ok { record_progress_frames((pcm.len()/channels as usize) as u64,rate); }
+        ok
+    };
+    fn run<F:FnMut(&[f64])->bool>(path:&CString,rate:u32,channels:u32,layout:ChannelLayout,quality:ResampleQuality,callback:F)->Result<(),DecodeError>{
     let mut s = FloatSink { callback, channels: channels as i32, error: None };
     let ret = unsafe { convertit_decode_f64_quality(path.as_ptr(), rate as i32, channels as i32, u64::from(layout.mask), quality as i32,
         receive_f64::<F>, (&mut s as *mut FloatSink<F>).cast()) };
     if let Some(e) = s.error { return Err(e); }
     if ret < 0 { Err(DecodeError::Native(ret)) } else { Ok(()) }
+    }
+    run(&path,rate,channels,layout,quality,callback)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1677,5 +1686,61 @@ impl ConversionEngine {
             },
             ConversionTarget::Lossy{options,control}=>probe_lossy_mode(*options,*control).map_err(|e|ConversionError::Audio(WavError::Decode(e))),
         }
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ProgressPhase { Preparing, Processing, Finalizing, Completed, Failed, Cancelled }
+#[derive(Clone,Copy,Debug)]
+pub struct ConversionProgress {
+    pub phase:ProgressPhase,
+    pub processed_us:u64,
+    pub total_us:Option<u64>,
+    pub percent:Option<u8>,
+    pub speed:Option<f64>,
+    pub remaining_us:Option<u64>,
+}
+struct ProgressCounter { frames:u64, rate:u32 }
+thread_local! {
+    static PROGRESS_COUNTER:std::cell::RefCell<Option<ProgressCounter>>=const{std::cell::RefCell::new(None)};
+}
+fn record_progress_frames(frames:u64,rate:u32){
+    PROGRESS_COUNTER.with(|slot|{
+        if let Some(c)=slot.borrow_mut().as_mut(){
+            c.rate=rate;c.frames=c.frames.saturating_add(frames);
+        }
+    });
+}
+struct ProgressGuard;
+impl Drop for ProgressGuard{fn drop(&mut self){PROGRESS_COUNTER.with(|s|{*s.borrow_mut()=None;});}}
+fn progress_snapshot(phase:ProgressPhase,total:Option<u64>,elapsed:std::time::Duration)->ConversionProgress{
+    let processed=PROGRESS_COUNTER.with(|s|s.borrow().as_ref().map(|c|
+        if c.rate==0{0}else{((u128::from(c.frames)*1000000/u128::from(c.rate)).min(u128::from(u64::MAX))) as u64}).unwrap_or(0));
+    let speed=if elapsed.as_secs_f64()>0.0&&processed>0{Some(processed as f64/1000000.0/elapsed.as_secs_f64())}else{None};
+    let percent=if phase==ProgressPhase::Completed{Some(100)}else{total.filter(|&n|n>0).map(|n|((u128::from(processed)*100/u128::from(n)).min(99)) as u8)};
+    let remaining_us=total.zip(speed).map(|(n,v)|(n.saturating_sub(processed) as f64/v) as u64);
+    ConversionProgress{phase,processed_us:processed,total_us:total,percent,speed,remaining_us}
+}
+impl ConversionEngine{
+    pub fn convert_with_progress(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut keep_going:impl FnMut()->bool,mut notify:impl FnMut(ConversionProgress))->Result<(),ConversionError>{
+        let active=PROGRESS_COUNTER.with(|s|{let mut s=s.borrow_mut();if s.is_some(){true}else{*s=Some(ProgressCounter{frames:0,rate:0});false}});
+        if active{return Err(ConversionError::Audio(WavError::InvalidArgument));}
+        let _guard=ProgressGuard;
+        let start=std::time::Instant::now();
+        notify(progress_snapshot(ProgressPhase::Preparing,None,start.elapsed()));
+        let total=probe_source(input).ok().and_then(|s|s.audio.duration_us);
+        let mut last=std::time::Instant::now();
+        let mut cancelled=false;
+        let result=Self::convert(input,output,target,policy,||{
+            if !keep_going(){cancelled=true;return false;}
+            if last.elapsed()>=std::time::Duration::from_millis(100){
+                notify(progress_snapshot(ProgressPhase::Processing,total,start.elapsed()));
+                last=std::time::Instant::now();
+            }
+            true
+        });
+        notify(progress_snapshot(if result.is_ok(){ProgressPhase::Completed}else if cancelled{ProgressPhase::Cancelled}else{ProgressPhase::Failed},total,start.elapsed()));
+        result
     }
 }
