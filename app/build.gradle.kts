@@ -20,6 +20,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // QNN/FastRPC requires a filesystem native-library directory on some devices.
+    // Keep ELF 16 KiB checks regardless of ZIP compression/extraction mode.
+    packaging { jniLibs { useLegacyPackaging = providers.gradleProperty("convertitQnn").orNull == "true" } }
     buildFeatures { viewBinding = true; compose = true }
     buildTypes {
         release {

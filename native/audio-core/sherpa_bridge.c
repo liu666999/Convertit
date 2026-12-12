@@ -23,18 +23,19 @@ const void *convertit_sherpa_open(const char *model,const char *tokens,const cha
     return convertit_sherpa_open_provider(model,tokens,language,threads,"cpu");
 }
 void convertit_sherpa_close(const void *p){
-    if(p)SherpaOnnxDestroyOfflineRecognizer(p);
+    if(p)SherpaOnnxDestroyOfflineRecognizer((const SherpaOnnxOfflineRecognizer *)p);
 }
 int convertit_sherpa_run(const void *p,const float *pcm,int32_t n,text_sink sink,void *opaque){
     if(!p||!pcm||n<=0||!sink)return -1;
-    const SherpaOnnxOfflineStream *stream=SherpaOnnxCreateOfflineStream(p);
+    const SherpaOnnxOfflineRecognizer *recognizer=(const SherpaOnnxOfflineRecognizer *)p;
+    const SherpaOnnxOfflineStream *stream=SherpaOnnxCreateOfflineStream(recognizer);
     if(!stream)return -2;
     const SherpaOnnxOfflineRecognizerResult *result;
 #ifdef __cplusplus
     try {
 #endif
     SherpaOnnxAcceptWaveformOffline(stream,16000,pcm,n);
-    SherpaOnnxDecodeOfflineStream(p,stream);
+    SherpaOnnxDecodeOfflineStream(recognizer,stream);
     result=SherpaOnnxGetOfflineStreamResult(stream);
 #ifdef __cplusplus
     } catch (...) { SherpaOnnxDestroyOfflineStream(stream); return -4; }

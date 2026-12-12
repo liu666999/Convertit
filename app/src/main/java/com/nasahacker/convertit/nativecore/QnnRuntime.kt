@@ -22,7 +22,13 @@ object QnnRuntime {
                 atomic.finishWrite(stream)
             } catch (e: Exception) { atomic.failWrite(stream); throw e }
         }
-        val path = directory.absolutePath + ";" + context.applicationInfo.nativeLibraryDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp;/system/lib/rfsa/adsp"
+        // Match the reference GPT-SoVITS Android FastRPC search paths while retaining
+        // our extracted Hexagon payload. Do not reuse the reference V73 model binaries.
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val path = listOf(directory.absolutePath,nativeDir,"/vendor/lib/rfsa/adsp","/vendor/dsp/cdsp",
+            "/vendor/dsp","/system/lib/rfsa/adsp","/system/vendor/lib/rfsa/adsp","/dsp").joinToString(";")
+        android.system.Os.setenv("ADSP_LIBRARY_PATH",path,true)
+        android.system.Os.setenv("LD_LIBRARY_PATH","$nativeDir:/vendor/lib64:/system/lib64",false)
         prepared = SpeechCore.configureQnn(path)
     }
 }
