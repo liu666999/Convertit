@@ -406,7 +406,7 @@ pub fn encode_precision_wav(input: &str, output: &std::path::Path, rate: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dither { Off, Tpdf { seed: u64 } }
+pub enum Dither { Off, Tpdf { seed: u64 }, Auto { seed: u64 } }
 
 struct Noise(u64);
 impl Noise {
@@ -439,6 +439,14 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
     if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
         return Err(WavError::InvalidArgument);
     }
+    let dither = match dither {
+        Dither::Auto { seed } if !depth.float() => {
+            let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
+            resolve_dither(&source, rate, layout, depth, seed)
+        }
+        Dither::Auto { .. } => Dither::Off,
+        other => other,
+    };
     let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?;
     let result = (|| {
         let mut w = BufWriter::new(file);
@@ -652,5 +660,32 @@ mod explicit_layout_tests {
             assert_eq!(h.len(),104);
             assert_eq!(u32::from_le_bytes(h[76..80].try_into().unwrap()),mask as u32);
         }
+    }
+}
+
+pub fn resolve_dither(source: &SourceInfo, rate: u32, layout: ChannelLayout,
+    depth: WavDepth, seed: u64) -> Dither {
+    if depth.float() { return Dither::Off; }
+    let unchanged = source.audio.sample_rate == rate
+        && source.audio.channels == layout.channels()
+        && source.channel_mask == Some(u64::from(layout.mask));
+    let exact_integer = source.depth.map(|d| !d.float() && d.bits() <= depth.bits()).unwrap_or(false);
+    if unchanged && exact_integer { Dither::Off } else { Dither::Tpdf { seed } }
+}
+#[cfg(test)]
+mod auto_dither_tests {
+    use super::*;
+    #[test]
+    fn quantization_policy() {
+        let source = SourceInfo { audio: AudioInfo {sample_rate:48000,channels:2,duration_us:None},
+            depth:Some(WavDepth::I24),source_bits:Some(24),channel_mask:Some(3) };
+        let layout = ChannelLayout::standard(2).unwrap();
+        assert_eq!(resolve_dither(&source,48000,layout,WavDepth::I24,42),Dither::Off);
+        assert_eq!(resolve_dither(&source,48000,layout,WavDepth::I32,42),Dither::Off);
+        assert_eq!(resolve_dither(&source,48000,layout,WavDepth::I16,42),Dither::Tpdf{seed:42});
+        assert_eq!(resolve_dither(&source,44100,layout,WavDepth::I24,42),Dither::Tpdf{seed:42});
+        assert_eq!(resolve_dither(&source,44100,layout,WavDepth::F32,42),Dither::Off);
+        let unknown = SourceInfo {depth:None,source_bits:None,..source};
+        assert_eq!(resolve_dither(&unknown,48000,layout,WavDepth::I16,42),Dither::Tpdf{seed:42});
     }
 }
