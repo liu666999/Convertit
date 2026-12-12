@@ -110,6 +110,11 @@ mod mp3 {
         fn lame_set_out_samplerate(g: *mut c_void, rate: i32) -> i32;
         fn lame_set_num_channels(g: *mut c_void, channels: i32) -> i32;
         fn lame_set_brate(g: *mut c_void, bitrate: i32) -> i32;
+        fn lame_set_VBR(g: *mut c_void, mode: i32) -> i32;
+        fn lame_set_VBR_q(g: *mut c_void, quality: i32) -> i32;
+        fn lame_set_VBR_mean_bitrate_kbps(g: *mut c_void, bitrate: i32) -> i32;
+        fn lame_encode_buffer_ieee_double(g: *mut c_void, left: *const f64, right: *const f64, frames: i32, out: *mut u8, size: i32) -> i32;
+        fn lame_encode_buffer_interleaved_ieee_double(g: *mut c_void, pcm: *const f64, frames: i32, out: *mut u8, size: i32) -> i32;
         fn lame_set_bWriteVbrTag(g: *mut c_void, enabled: i32) -> i32;
         fn lame_init_params(g: *mut c_void) -> i32;
         fn lame_encode_buffer(g: *mut c_void, left: *const i16, right: *const i16,
@@ -129,14 +134,20 @@ mod mp3 {
         Decode(DecodeError),
         Io(std::io::Error),
     }
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+    pub enum Mp3RateControl { Cbr(u32), Vbr(u8), Abr(u32) }
     pub fn encode_mp3(input: &str, output: &Path, rate: u32, channels: u32,
-        bitrate: u32, mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        bitrate: u32, keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        encode_mp3_mode(input,output,rate,channels,Mp3RateControl::Cbr(bitrate),ResampleQuality::Standard,keep_going)
+    }
+    pub fn encode_mp3_mode(input: &str, output: &Path, rate: u32, channels: u32,
+        control: Mp3RateControl, quality: ResampleQuality, mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
         let allowed: &[u32] = match rate {
             32000 | 44100 | 48000 => &[32,40,48,56,64,80,96,112,128,160,192,224,256,320],
             8000 | 11025 | 12000 | 16000 | 22050 | 24000 => &[8,16,24,32,40,48,56,64,80,96,112,128,144,160],
             _ => return Err(Mp3Error::InvalidArgument),
         };
-        if !(1..=2).contains(&channels) || !allowed.contains(&bitrate) {
+        if !(1..=2).contains(&channels) || !match control { Mp3RateControl::Cbr(b)=>allowed.contains(&b), Mp3RateControl::Vbr(q)=>q<=9, Mp3RateControl::Abr(b)=>b>=allowed[0] && b<=*allowed.last().unwrap() } {
             return Err(Mp3Error::InvalidArgument);
         }
         let enc = Encoder(NonNull::new(unsafe { lame_init() }).ok_or(Mp3Error::Encoder(-1))?);
@@ -144,26 +155,37 @@ mod mp3 {
         unsafe {
             for status in [lame_set_in_samplerate(g, rate as i32),
                 lame_set_out_samplerate(g, rate as i32), lame_set_num_channels(g, channels as i32),
-                lame_set_brate(g, bitrate as i32), lame_set_bWriteVbrTag(g, 0), lame_init_params(g)] {
+                lame_set_bWriteVbrTag(g, 0)] {
                 if status < 0 { return Err(Mp3Error::Encoder(status)); }
             }
         }
+        unsafe {
+            let statuses = match control {
+                Mp3RateControl::Cbr(b)=>[lame_set_VBR(g,0),lame_set_brate(g,b as i32)],
+                Mp3RateControl::Vbr(q)=>[lame_set_VBR(g,4),lame_set_VBR_q(g,q as i32)],
+                Mp3RateControl::Abr(b)=>[lame_set_VBR(g,3),lame_set_VBR_mean_bitrate_kbps(g,b as i32)],
+            };
+            for status in statuses { if status<0 {return Err(Mp3Error::Encoder(status));} }
+            let status=lame_init_params(g);
+            if status<0 {return Err(Mp3Error::Encoder(status));}
+        }
+        let layout=ChannelLayout::standard(channels).ok_or(Mp3Error::InvalidArgument)?;
         let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(Mp3Error::Io)?;
         let result = (|| {
             let mut writer = BufWriter::new(file);
             let mut buffer = vec![0u8; 16384];
             let mut failure = None;
             let mut frames_written = 0u64;
-            let decoded = decode_pcm(input, rate, channels, |pcm| {
+            let decoded = decode_f64_quality(input, rate, layout, quality, |pcm| {
                 for chunk in pcm.chunks(4096 * channels as usize) {
                     if !keep_going() { return false; }
                     let frames = (chunk.len() / channels as usize) as i32;
                     let n = unsafe {
                         if channels == 1 {
-                            lame_encode_buffer(g, chunk.as_ptr(), chunk.as_ptr(), frames,
+                            lame_encode_buffer_ieee_double(g, chunk.as_ptr(), chunk.as_ptr(), frames,
                                 buffer.as_mut_ptr(), buffer.len() as i32)
                         } else {
-                            lame_encode_buffer_interleaved(g, chunk.as_ptr(), frames,
+                            lame_encode_buffer_interleaved_ieee_double(g, chunk.as_ptr(), frames,
                                 buffer.as_mut_ptr(), buffer.len() as i32)
                         }
                     };
@@ -189,7 +211,7 @@ mod mp3 {
         result
     }
 }
-pub use mp3::{encode_mp3, Mp3Error};
+pub use mp3::{encode_mp3, encode_mp3_mode, Mp3RateControl, Mp3Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat { Mp3, Wav, Flac, Aac, M4a, Ogg, Opus }
