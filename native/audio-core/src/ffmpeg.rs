@@ -234,8 +234,67 @@ mod mp3 {
         if result.is_err() { let _ = std::fs::remove_file(output); }
         result
     }
+    pub fn concatenate_mp3(inputs: &[&str], output: &Path, rate: u32, channels: u32,
+        control: Mp3RateControl, quality: ResampleQuality, tags: &[MetadataTag], covers: &[CoverArt], gap_frames:u64,
+        mut keep_going: impl FnMut() -> bool) -> Result<u64, Mp3Error> {
+        if inputs.len()<2 {return Err(Mp3Error::InvalidArgument);}
+        if !keep_going(){return Err(Mp3Error::Decode(DecodeError::Interrupted));}
+        let id3 = id3v24::build(tags,covers).map_err(Mp3Error::Metadata)?;
+        let enc = configured_encoder(rate,channels,control)?;
+        let g = enc.0.as_ptr();
+        let layout=ChannelLayout::standard(channels).ok_or(Mp3Error::InvalidArgument)?;
+        let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(Mp3Error::Io)?;
+        let result = (|| {
+            let mut writer = BufWriter::new(file);
+            writer.write_all(&id3).map_err(Mp3Error::Io)?;
+            let audio_offset = writer.stream_position().map_err(Mp3Error::Io)?;
+            let mut buffer = vec![0u8; 16384];
+            let mut failure = None;
+            let mut frames_written = 0u64;
+            let decoded = concatenate_pcm(inputs, rate, layout, quality, gap_frames, |pcm| {
+                for chunk in pcm.chunks(4096 * channels as usize) {
+                    let frames = (chunk.len() / channels as usize) as i32;
+                    let n = unsafe {
+                        if channels == 1 {
+                            lame_encode_buffer_ieee_double(g, chunk.as_ptr(), chunk.as_ptr(), frames,
+                                buffer.as_mut_ptr(), buffer.len() as i32)
+                        } else {
+                            lame_encode_buffer_interleaved_ieee_double(g, chunk.as_ptr(), frames,
+                                buffer.as_mut_ptr(), buffer.len() as i32)
+                        }
+                    };
+                    if n < 0 || n as usize > buffer.len() {
+                        failure = Some(Mp3Error::Encoder(n)); return false;
+                    }
+                    if let Err(e) = writer.write_all(&buffer[..n as usize]) {
+                        failure = Some(Mp3Error::Io(e)); return false;
+                    }
+                    frames_written += frames as u64;
+                }
+                true
+            }, &mut keep_going);
+            if let Some(error) = failure { return Err(error); }
+            let total=decoded.map_err(Mp3Error::Decode)?;
+            if !keep_going(){return Err(Mp3Error::Decode(DecodeError::Interrupted));}
+            if frames_written == 0 { return Err(Mp3Error::InvalidArgument); }
+            let n = unsafe { lame_encode_flush(g, buffer.as_mut_ptr(), buffer.len() as i32) };
+            if n < 0 || n as usize > buffer.len() { return Err(Mp3Error::Encoder(n)); }
+            writer.write_all(&buffer[..n as usize]).map_err(Mp3Error::Io)?;
+            writer.flush().map_err(Mp3Error::Io)?;
+            let tag_len = unsafe { lame_get_lametag_frame(g, buffer.as_mut_ptr(), buffer.len()) };
+            if tag_len == 0 || tag_len > buffer.len() || tag_len as u64 > writer.stream_position().map_err(Mp3Error::Io)?.saturating_sub(audio_offset) {
+                return Err(Mp3Error::Encoder(-1));
+            }
+            writer.seek(SeekFrom::Start(audio_offset)).map_err(Mp3Error::Io)?;
+            writer.write_all(&buffer[..tag_len]).map_err(Mp3Error::Io)?;
+            writer.flush().map_err(Mp3Error::Io)?;
+            Ok(total)
+        })();
+        if result.is_err() { let _ = std::fs::remove_file(output); }
+        result
+    }
 }
-pub use mp3::{encode_mp3, encode_mp3_mode, encode_mp3_tagged, Mp3RateControl, Mp3Error};
+pub use mp3::{concatenate_mp3, encode_mp3, encode_mp3_mode, encode_mp3_tagged, Mp3RateControl, Mp3Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat { Mp3, Wav, Flac, Aac, M4a, Ogg, Opus }
@@ -2719,4 +2778,41 @@ pub fn concatenate_flac(inputs:&[&str],output:&std::path::Path,options:FlacOptio
     })();
     if result.is_err() {let _=std::fs::remove_file(output);}
     result
+}
+
+#[cfg(test)]
+mod concatenate_codec_tests {
+    use super::*;
+    #[test]
+    fn flac_and_mp3_concatenation() {
+        use std::io::Write;
+        let dir=std::env::temp_dir().join(format!("convertit-concat-codecs-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let a=dir.join("a.wav");
+        let mut f=std::fs::File::create(&a).unwrap();
+        f.write_all(&wav_header(16000,1,6400)).unwrap();
+        for _ in 0..3200 {f.write_all(&8192i16.to_le_bytes()).unwrap();}
+        drop(f);
+        let input=a.to_str().unwrap();
+        let layout=ChannelLayout::standard(1).unwrap();
+        let out=dir.join("out.flac");
+        let options=FlacOptions{sample_rate:Some(16000),layout:Some(layout),depth:Some(WavDepth::I24),compression:5,quality:ResampleQuality::Standard,dither:Dither::Off};
+        assert_eq!(concatenate_flac(&[input,input],&out,options,&[],&[],160,||true).unwrap(),6560);
+        let mut pcm=Vec::new();
+        decode_f64_quality(out.to_str().unwrap(),16000,layout,ResampleQuality::Standard,|x|{pcm.extend_from_slice(x);true}).unwrap();
+        assert_eq!(pcm.len(),6560);
+        assert!(pcm[..3200].iter().all(|x|(*x-0.25).abs()<1e-9));
+        assert!(pcm[3200..3360].iter().all(|x|*x==0.0));
+        assert!(pcm[3360..].iter().all(|x|(*x-0.25).abs()<1e-9));
+        for (i,mode) in [Mp3RateControl::Cbr(64),Mp3RateControl::Vbr(4),Mp3RateControl::Abr(64)].into_iter().enumerate(){
+            let out=dir.join(format!("{i}.mp3"));
+            assert_eq!(concatenate_mp3(&[input,input],&out,16000,1,mode,ResampleQuality::Standard,&[],&[],160,||true).unwrap(),6560);
+            let mut count=0;
+            decode_f64_quality(out.to_str().unwrap(),16000,layout,ResampleQuality::Standard,|x|{count+=x.len();true}).unwrap();
+            assert_eq!(count,6560);
+        }
+    }
 }
