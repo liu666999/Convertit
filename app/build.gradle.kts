@@ -13,10 +13,10 @@ android {
         if (providers.gradleProperty("convertitUnifiedArm64").orNull == "true") {
             ndk { abiFilters.add("arm64-v8a") }
         }
-        minSdk = if (providers.gradleProperty("convertitVulkan").orNull == "true") 24 else 21
+        minSdk = if (providers.gradleProperty("convertitVulkan").orNull == "true" || providers.gradleProperty("convertitQnn").orNull == "true") 24 else 21
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2-beta"
+        versionCode = 4
+        versionName = if (providers.gradleProperty("convertitQnn").orNull == "true") "1.0.3-qnn-experimental" else "1.0.3-beta"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

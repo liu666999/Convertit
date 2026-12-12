@@ -7,6 +7,8 @@ object SpeechCore {
     enum class Acceleration { AUTO, QNN_HTP, QNN_GPU, VULKAN, CPU }
     enum class Language { AUTO, CHINESE, ENGLISH }
     enum class Format { TXT, SRT, VTT }
+    @JvmStatic private external fun configureQnnNative(path: String): Boolean
+    fun configureQnn(path: String): Boolean = try { System.loadLibrary("convertit_audio_core"); configureQnnNative(path) } catch (_: LinkageError) { false }
     @JvmStatic private external fun capabilitiesNative(engine: Int): Int
     fun available(engine: Engine): List<Acceleration> = try {
         System.loadLibrary("convertit_audio_core")

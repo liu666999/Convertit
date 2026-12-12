@@ -23,6 +23,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Convertit"
         tools:targetApi="31">
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libadsprpc.so" android:required="false" />
         <activity
             android:name=".view.activity.AboutActivity"
             android:exported="false" />

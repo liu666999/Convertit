@@ -25,7 +25,7 @@ internal fun SpeechPanel() {
     var engine by rememberSaveable { mutableStateOf(SpeechCore.Engine.WHISPER) }
     var backends by remember { mutableStateOf(emptyList<SpeechCore.Acceleration>()) }
     var acceleration by rememberSaveable { mutableStateOf(SpeechCore.Acceleration.AUTO) }
-    LaunchedEffect(engine) { backends = withContext(Dispatchers.IO) { SpeechCore.available(engine) }; if (acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO }
+    LaunchedEffect(engine) { backends = withContext(Dispatchers.IO) { if (engine == SpeechCore.Engine.SHERPA) runCatching { QnnRuntime.initialize(context) }; SpeechCore.available(engine) }; if (acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO }
     var language by rememberSaveable { mutableStateOf(SpeechCore.Language.AUTO) }
     var format by rememberSaveable { mutableStateOf(SpeechCore.Format.TXT) }
     var modelId by rememberSaveable { mutableStateOf("") }

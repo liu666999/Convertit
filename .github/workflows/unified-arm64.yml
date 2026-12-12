@@ -18,6 +18,10 @@ on:
         description: Include Vulkan (Android 7+)
         type: boolean
         default: true
+      qnn:
+        description: Include experimental Qualcomm QNN runtime (ARM64)
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -25,6 +29,7 @@ concurrency:
   cancel-in-progress: true
 env:
   ENABLE_VULKAN: ${{ github.event_name == 'push' || inputs.vulkan }}
+  ENABLE_QNN: ${{ github.event_name == 'push' || inputs.qnn }}
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -120,7 +125,35 @@ jobs:
         with:
           path: ${{ runner.temp }}/whisper-prefix
           key: ${{ steps.whisper-cache.outputs.cache-primary-key }}
+      - name: Restore QNN Sherpa prefix
+        if: env.ENABLE_QNN == 'true'
+        id: qnn-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sherpa-qnn-prefix
+          key: sherpa-qnn-arm64-ndk29-5ce3d6d-ort1.23.2-qnn2.37.1-${{ hashFiles('native/asr/build-qnn-android.sh', 'native/asr/prepare-qnn-sherpa.py', 'native/asr/prepare-qnn-runtime.py') }}
+      - name: Fetch official QNN AARs and build patched Sherpa
+        if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 native/asr/prepare-qnn-runtime.py "$RUNNER_TEMP/qnn-runtime"
+          git clone https://github.com/k2-fsa/sherpa-onnx.git "$RUNNER_TEMP/sherpa-qnn"
+          git -C "$RUNNER_TEMP/sherpa-qnn" checkout --detach 5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f
+          JOBS=4 bash native/asr/build-qnn-android.sh "$RUNNER_TEMP/sherpa-qnn" "$RUNNER_TEMP/qnn-runtime/include" "$RUNNER_TEMP/qnn-runtime/lib" "$ANDROID_NDK_HOME" "$RUNNER_TEMP/sherpa-qnn-prefix"
+          cp -a "$RUNNER_TEMP/qnn-runtime/assets" "$RUNNER_TEMP/sherpa-qnn-prefix/"
+      - name: Save QNN Sherpa prefix
+        if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sherpa-qnn-prefix
+          key: ${{ steps.qnn-cache.outputs.cache-primary-key }}
+      - name: Select QNN Sherpa runtime
+        if: env.ENABLE_QNN == 'true'
+        run: |
+          test -s "$RUNNER_TEMP/sherpa-qnn-prefix/lib/libQnnHtp.so"
+          test -s "$RUNNER_TEMP/sherpa-qnn-prefix/lib/libQnnGpu.so"
+          echo "SHERPA_PREFIX=$RUNNER_TEMP/sherpa-qnn-prefix" >> "$GITHUB_ENV"
       - name: Prepare Sherpa Android runtime
+        if: env.ENABLE_QNN != 'true'
         run: |
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 -o sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.20/sherpa-onnx-v1.12.20-android.tar.bz2
@@ -146,6 +179,7 @@ jobs:
           api=21
           features=silk,ffmpeg,whisper,sherpa
           if [ "$ENABLE_VULKAN" = true ]; then api=24; features=silk,ffmpeg,whisper-vulkan,sherpa; fi
+          if [ "$ENABLE_QNN" = true ]; then api=24; features="${features%,sherpa},sherpa-qnn"; fi
           RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a --platform "$api" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" build --release --features "$features"
       - name: Stage runtime dependencies
         run: |
@@ -153,6 +187,18 @@ jobs:
           cp -L "$SHERPA_PREFIX"/lib/*.so "$dest/"
           cp -L "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dest/"
           python3 native/asr/verify-package.py "$dest"
+      - name: Stage QNN DSP payload and notices
+        if: env.ENABLE_QNN == 'true'
+        run: |
+          mkdir -p app/src/main/assets/qnn
+          cp -a "$SHERPA_PREFIX/assets/." app/src/main/assets/qnn/
+      - name: Upload QNN DSP payload and notices
+        if: env.ENABLE_QNN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: convertit-qnn-assets
+          path: app/src/main/assets/qnn/
+          if-no-files-found: error
       - name: Upload verified native libraries
         uses: actions/upload-artifact@v4
         with:
@@ -169,6 +215,11 @@ jobs:
         with:
           name: convertit-native-arm64
           path: app/src/main/jniLibs/arm64-v8a
+      - uses: actions/download-artifact@v4
+        if: env.ENABLE_QNN == 'true'
+        with:
+          name: convertit-qnn-assets
+          path: app/src/main/assets/qnn
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -185,7 +236,7 @@ jobs:
           chmod +x gradlew
           for attempt in 1 2 3; do
             set +e
-            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PconvertitUnifiedArm64=true -PconvertitVulkan="$ENABLE_VULKAN" 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PconvertitUnifiedArm64=true -PconvertitVulkan="$ENABLE_VULKAN" -PconvertitQnn="$ENABLE_QNN" 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
             status=${PIPESTATUS[0]}
             set -e
             if [ "$status" -eq 0 ]; then break; fi
@@ -200,6 +251,6 @@ jobs:
           python3 native/asr/verify-package.py "$apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: convertit-unified-arm64-debug
+          name: ${{ env.ENABLE_QNN == 'true' && 'convertit-unified-arm64-qnn-debug' || 'convertit-unified-arm64-debug' }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

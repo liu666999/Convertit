@@ -3,10 +3,15 @@
 #include <algorithm>
 #include <dlfcn.h>
 #include <cstring>
+#include <cstdlib>
 #include "sherpa-onnx/c-api/c-api.h"
 
 extern "C" {
 #include "sherpa_bridge.c"
+int convertit_sherpa_qnn_configure(const char *path) {
+    if (!path || !*path) return -1;
+    return setenv("ADSP_LIBRARY_PATH",path,1);
+}
 int convertit_sherpa_qnn_flags() {
     try {
         auto providers = Ort::GetAvailableProviders();

@@ -1,5 +1,5 @@
 """Check native staging before packaging; no inference is performed."""
-import pathlib, re, subprocess, sys, tempfile, zipfile
+import os, pathlib, re, subprocess, sys, tempfile, zipfile
 root = pathlib.Path(sys.argv[1])
 _temp = None
 if root.is_file():
@@ -15,7 +15,17 @@ if root.is_file():
     root = pathlib.Path(_temp.name)
 libs = {p.name: p for p in root.glob("*.so")}
 core = libs["libconvertit_audio_core.so"]
+if os.environ.get("ENABLE_QNN") == "true":
+    for required in ("libonnxruntime.so","libQnnHtp.so","libQnnGpu.so"):
+        if required not in libs: raise SystemExit("QNN runtime missing: "+required)
+    if _temp is not None:
+        with zipfile.ZipFile(sys.argv[1]) as apk:
+            if not any(n.startswith("assets/qnn/") and n.endswith("Skel.so") for n in apk.namelist()):
+                raise SystemExit("Missing Hexagon DSP payload")
 system = {"libc.so","libm.so","libdl.so","liblog.so","libandroid.so","libz.so","libatomic.so","libstdc++.so","libjnigraphics.so","libOpenSLES.so","libEGL.so","libGLESv2.so","libGLESv3.so","libvulkan.so","libmediandk.so"}
+if os.environ.get("ENABLE_QNN") == "true":
+    # Android vendor FastRPC libraries are provided on compatible devices, not redistributed.
+    system.update({"libcdsprpc.so","libadsprpc.so"})
 for name, path in libs.items():
     header = subprocess.check_output(["readelf","-h",str(path)],text=True)
     if "AArch64" not in header:

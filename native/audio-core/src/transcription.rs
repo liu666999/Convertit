@@ -310,3 +310,12 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_capab
     if engine==1{flags|=sherpa::qnn_flags()<<2;}
     flags
 }
+
+#[cfg(all(target_os="android",feature="sherpa-qnn"))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_configureQnnNative(mut env:jni::JNIEnv,_class:jni::objects::JClass,path:jni::objects::JString)->jni::sys::jboolean{
+    extern "C" {fn convertit_sherpa_qnn_configure(path:*const std::ffi::c_char)->i32;}
+    let path:String=match env.get_string(&path){Ok(v)=>v.into(),Err(_)=>return 0};
+    let path=match std::ffi::CString::new(path){Ok(v)=>v,Err(_)=>return 0};
+    (unsafe{convertit_sherpa_qnn_configure(path.as_ptr())}==0) as u8
+}

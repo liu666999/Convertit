@@ -28,12 +28,13 @@ cmake -S "$source_dir" -B "$build" \
   -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
   -DSHERPA_ONNX_USE_PRE_INSTALLED_ONNXRUNTIME_IF_AVAILABLE=ON \
   -DSHERPA_ONNX_ENABLE_C_API=ON -DSHERPA_ONNX_ENABLE_TESTS=OFF \
-  -DSHERPA_ONNX_ENABLE_TTS=OFF -DSHERPA_ONNX_ENABLE_BINARY=OFF
+  -DSHERPA_ONNX_ENABLE_TTS=OFF -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+  -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF -DSHERPA_ONNX_ENABLE_PYTHON=OFF
 cmake --build "$build" --parallel "${JOBS:-2}"
 cmake --install "$build"
 test -f "$prefix/lib/libsherpa-onnx-c-api.so"
 mkdir -p "$prefix/include/onnxruntime"
 cp -a "$SHERPA_ONNXRUNTIME_INCLUDE_DIR"/. "$prefix/include/onnxruntime/"
-cp -L "$SHERPA_ONNXRUNTIME_LIB_DIR/libonnxruntime.so" "$prefix/lib/"
+for lib in "$SHERPA_ONNXRUNTIME_LIB_DIR"/*.so; do cp -L "$lib" "$prefix/lib/"; done
 readelf -d "$prefix/lib/libsherpa-onnx-c-api.so"
 echo "Experimental build complete; device inference and packaged dependencies still require verification."
