@@ -1,0 +1,46 @@
+name: Host audio tests
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - '.github/workflows/host-audio-tests.yml'
+concurrency:
+  group: host-audio-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: liu666999/silk-v3-decoder
+          ref: 507be6bca8ce1fb977a061481f1d79e8c610e309
+          path: third-party/silk-sdk
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl xz-utils
+      - name: Build pinned-version host libraries
+        run: |
+          set -euxo pipefail
+          prefix="$RUNNER_TEMP/audio-prefix"
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz -o lame.tar.gz
+          tar xf lame.tar.gz
+          cd lame-3.100
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-frontend CFLAGS=-fPIC
+          make -j2
+          make install
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o ffmpeg.tar.xz
+          tar xf ffmpeg.tar.xz
+          cd ffmpeg-7.1.6
+          PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-network --disable-asm --enable-libmp3lame --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib"
+          make -j2
+          make install
+      - name: Run complete Rust tests
+        working-directory: native/audio-core
+        env:
+          FFMPEG_PREFIX: ${{ runner.temp }}/audio-prefix
+          SILK_SDK_DIR: ${{ github.workspace }}/third-party/silk-sdk/silk
+        run: cargo test --features silk,ffmpeg
