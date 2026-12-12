@@ -63,14 +63,16 @@ internal fun SpeechPanel() {
     var chunkSeconds by rememberSaveable { mutableStateOf(preferences.number("chunk",30).coerceIn(5,30)) }
     var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
     var reuseSession by rememberSaveable { mutableStateOf(preferences.flag("reuse")) }
+    var whisperTimestamps by rememberSaveable { mutableStateOf(preferences.flag("whisperTimestamps")) }
+    val timestampSupported = remember { SpeechCore.supportsWhisperTimestamps() }
     var advancedRecognition by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf(preferences.enum("format",SpeechCore.Format.TXT)) }
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
-    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,probing) {
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,probing) {
         if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -205,11 +207,17 @@ internal fun SpeechPanel() {
         if (advancedRecognition) AlertDialog(onDismissRequest = { advancedRecognition = false },title = { Text("识别高级设置") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ParameterChoice("识别窗口",listOf(5,10,15,20,25,30),chunkSeconds,!busy,display = { "$it 秒" }) { chunkSeconds = it }
-                Text("较短窗口可降低单次输入量及取消等待，但可能影响准确率。SenseVoice 优先使用原生 token 时间戳；缺少有效时间戳时使用窗口范围。当前 Whisper-ONNX 使用窗口时间。",style = MaterialTheme.typography.bodySmall)
+                Text("较短窗口可降低单次输入量及取消等待，但可能影响准确率。SenseVoice 优先使用原生 token 时间戳；缺少有效时间戳时使用窗口范围。Whisper-ONNX 默认使用窗口时间，30秒设置实际限制为29秒以避免上游截断。",style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("跳过近乎无声的窗口",Modifier.weight(1f)); Switch(skipQuiet,{skipQuiet = it},enabled = !busy)
                 }
                 Text("仅过滤峰值不超过 -60 dBFS 的整段音频，不是 VAD。默认关闭，低音量人声可能被跳过。",style = MaterialTheme.typography.bodySmall)
+                if(engine == SpeechCore.Engine.WHISPER_ONNX && timestampSupported) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Whisper 原生时间戳（实验）",Modifier.weight(1f)); Switch(whisperTimestamps,{whisperTimestamps = it},enabled = !busy)
+                    }
+                    Text("使用模型时间戳 token 生成字幕段，默认关闭。缺少完整有效时间戳时保留窗口字幕；不代表逐字对齐。",style = MaterialTheme.typography.bodySmall)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("复用模型会话",Modifier.weight(1f)); Switch(reuseSession,{reuseSession = it},enabled = !busy)
                 }
@@ -227,7 +235,7 @@ internal fun SpeechPanel() {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported)))
                 val selectedFormat = format
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->

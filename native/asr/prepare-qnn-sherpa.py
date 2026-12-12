@@ -221,3 +221,107 @@ for filename, count in (("offline-recognizer-whisper-impl.h",1),
         raise SystemExit("Unexpected ORT error handlers: " + filename)
     p.write_text(content)
 print("Prepared explicit ORT inference error propagation")
+
+# Optional timestamp-token decoding for the pinned Whisper greedy decoder.
+# Keep the standard decoder path when disabled, or when model vocabulary is incompatible.
+p = root / "sherpa-onnx/csrc/offline-whisper-decoder.h"
+p.write_text(once(p.read_text(),"  std::string lang;","  std::string lang;\n  int32_t convertit_timestamp_begin = -1;"))
+p = root / "sherpa-onnx/csrc/offline-whisper-greedy-search-decoder.cc"
+content = p.read_text()
+content = once(content,"#include <algorithm>","#include <algorithm>\n#include <cmath>\n#include <cstdlib>\n#include <limits>\n#include <stdexcept>\n#include <string>")
+content = once(content,"        exit(-1);",'        throw std::runtime_error("Unsupported Whisper language: " + config_.language);')
+content = once(content,"  initial_tokens.push_back(model_->NoTimeStampsToken());",r'''
+  const int32_t begin = model_->NoTimeStampsToken()+1;
+  const char *setting=std::getenv("CONVERTIT_WHISPER_TIMESTAMPS");
+  const bool timed=setting && std::string(setting)=="1" && begin>0 &&
+      model_->VocabSize()-begin==1501 && model_->EOT()<begin;
+  if(!timed) initial_tokens.push_back(model_->NoTimeStampsToken());
+  const int32_t last_time=begin+std::min(1500,std::max(1,num_feature_frames/2));
+  std::vector<int32_t> predicted_tokens;
+  // Timestamp tokens are 20 ms apart. Enforce bounded monotonic pairs,
+  // suppress control tokens, and prefer time tokens when their total probability
+  // exceeds the best text token. Ordinary greedy decoding remains untouched.
+  auto choose=[&](const float *logits,int32_t vocab)->int32_t {
+    if(!timed) return static_cast<int32_t>(std::distance(logits,std::max_element(logits,logits+vocab)));
+    int32_t previous_time=begin-1;
+    for(int32_t id:predicted_tokens) if(id>=begin) previous_time=id;
+    bool initial=predicted_tokens.empty();
+    bool last_is_time=!initial && predicted_tokens.back()>=begin;
+    bool penultimate_is_time=predicted_tokens.size()<2 ||
+        predicted_tokens[predicted_tokens.size()-2]>=begin;
+    bool need_start=last_is_time && !penultimate_is_time;
+    bool need_text=last_is_time && penultimate_is_time;
+    float best_text=-std::numeric_limits<float>::infinity();
+    float best_time=best_text;
+    int32_t text_id=model_->EOT(),time_id=-1;
+    std::vector<float> time_scores;
+    for(int32_t id=0;id<vocab;++id) {
+      float v=logits[id];
+      if(!std::isfinite(v)) continue;
+      if(id>=begin) {
+        if(need_text || id>last_time || (initial && id>begin+50)) continue;
+        if(id<previous_time || (!last_is_time && !initial && id==previous_time)) continue;
+        time_scores.push_back(v);
+        if(v>best_time){best_time=v;time_id=id;}
+      } else if (!initial && (id==model_->EOT() || (!need_start && id<model_->EOT()))) {
+        if(v>best_text){best_text=v;text_id=id;}
+      }
+    }
+    if(time_id>=0) {
+      double mass=0;
+      for(float v:time_scores) mass+=std::exp(static_cast<double>(v-best_time));
+      if(initial || best_time+std::log(mass)>best_text) return time_id;
+    }
+    return text_id;
+  };
+''')
+content = once(content,"  int32_t max_token_id = static_cast<int32_t>(\n      std::distance(p_start, std::max_element(p_start, p_start + vocab_size)));","  int32_t max_token_id = choose(p_start,vocab_size);")
+content = once(content,"  std::vector<int32_t> predicted_tokens;\n\n  // assume at most 6 tokens per second","  // assume at most 6 tokens per second")
+content = once(content,"  num_possible_tokens = std::min<int32_t>(num_possible_tokens, n_text_ctx / 2);","  num_possible_tokens = std::min<int32_t>(num_possible_tokens, n_text_ctx / 2);\n  if(timed) num_possible_tokens=std::min<int32_t>(n_text_ctx-static_cast<int32_t>(initial_tokens.size())-1,std::max(8,num_possible_tokens*2));")
+content = once(content,"    max_token_id = static_cast<int64_t>(std::distance(\n        p_logits, std::max_element(p_logits, p_logits + vocab_size)));","    max_token_id = choose(p_logits,vocab_size);")
+content = once(content,"  if (id2lang.count(initial_tokens[1])) {","  if (model_->IsMultiLingual() && initial_tokens.size()>1 && id2lang.count(initial_tokens[1])) {")
+content = once(content,"  ans[0].tokens = std::move(predicted_tokens);","  ans[0].tokens = std::move(predicted_tokens);\n  ans[0].convertit_timestamp_begin = timed ? begin : -1;")
+p.write_text(content)
+p = root / "sherpa-onnx/csrc/offline-recognizer-whisper-impl.h"
+content = p.read_text()
+content = once(content,"    std::string text;\n    for (auto i : src.tokens) {",r'''
+    if(src.convertit_timestamp_begin>=0) {
+      const int32_t begin=src.convertit_timestamp_begin;
+      int32_t open=-1;
+      std::string pending,full;
+      bool complete=true;
+      for(auto id:src.tokens) {
+        if(id>=begin) {
+          int32_t stamp=id-begin;
+          if(!pending.empty()) {
+            if(open>=0 && stamp>open) {
+              r.tokens.push_back(pending);
+              r.timestamps.push_back(open*0.02f);
+              r.durations.push_back((stamp-open)*0.02f);
+            } else complete=false;
+            pending.clear();
+          }
+          open=stamp;
+          continue;
+        }
+        if(!sym_table.Contains(id)) continue;
+        std::string part=sym_table[id];
+        part=ApplyInverseTextNormalization(part);
+        part=ApplyHomophoneReplacer(std::move(part));
+        pending+=part;
+        full+=part;
+      }
+      if(!pending.empty()) complete=false;
+      if(!complete || r.tokens.empty()) {
+        r.tokens.clear();
+        r.timestamps.clear();
+        r.durations.clear();
+      }
+      r.text=std::move(full);
+      r.lang=src.lang;
+      return r;
+    }
+    std::string text;
+    for (auto i : src.tokens) {''')
+p.write_text(content)
+print("Prepared optional Whisper timestamp token decoding")

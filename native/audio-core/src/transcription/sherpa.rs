@@ -12,7 +12,13 @@ extern "C" {
     #[cfg(feature="sherpa-qnn")]
     fn convertit_sherpa_whisper_qnn_open(encoder:*const c_char,decoder:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32,backend:i32,policy:i32)->*mut c_void;
     fn convertit_sherpa_close(p:*mut c_void);
+    fn convertit_sherpa_last_error()->*const c_char;
     fn convertit_sherpa_run(p:*mut c_void,pcm:*const f32,n:i32,sink:extern "C" fn(*mut c_void,*const c_char,i32,*const *const c_char,*const f32,*const f32)->i32,opaque:*mut c_void)->i32;
+}
+fn native_error(default:&str)->RecognitionError{
+    let p=unsafe{convertit_sherpa_last_error()};
+    let detail=if p.is_null(){String::new()}else{unsafe{CStr::from_ptr(p)}.to_string_lossy().into_owned()};
+    RecognitionError::Backend(if detail.is_empty(){default.to_owned()}else{format!("{default}: {detail}")})
 }
 pub struct Context(NonNull<c_void>);
 impl Drop for Context{fn drop(&mut self){unsafe{convertit_sherpa_close(self.0.as_ptr())}}}
@@ -81,6 +87,26 @@ fn timed_segments(data:ResultData,offset:u64,window_ms:u64)->Vec<Segment>{
     }
     if out.is_empty(){fallback()}else{out}
 }
+// Whisper timestamp-enabled decoder returns complete cues as token entries with durations.
+fn whisper_segments(data:ResultData,offset:u64,window_ms:u64)->Vec<Segment>{
+    let mut out=Vec::new();
+    let mut previous=0u64;
+    let valid=!data.tokens.is_empty() && data.tokens.iter().map(|t|t.text.as_str()).collect::<String>().trim()==data.text.trim();
+    if valid {
+        for token in &data.tokens {
+            let Some(duration)=token.duration else{out.clear();break;};
+            let start=(token.start as f64*1000.0).round() as u64;
+            let end=((token.start+duration) as f64*1000.0).round() as u64;
+            if duration<=0.0||start<previous||start>=window_ms||end<=start||end>window_ms+20{
+                out.clear();break;
+            }
+            previous=end.min(window_ms);
+            if !token.text.trim().is_empty(){out.push(Segment{start_ms:offset.saturating_add(start),end_ms:offset.saturating_add(previous),text:token.text.trim().to_owned()});}
+        }
+    }
+    if !out.is_empty(){return out;}
+    if data.text.trim().is_empty()||window_ms==0{Vec::new()}else{vec![Segment{start_ms:offset,end_ms:offset.saturating_add(window_ms),text:data.text.trim().to_owned()}]}
+}
 pub fn qnn_flags()->i32{
     #[cfg(feature="sherpa-qnn")]
     {unsafe{convertit_sherpa_qnn_flags()}}
@@ -96,14 +122,14 @@ impl Context{
         let m=CString::new(model).map_err(|_|RecognitionError::InvalidArgument)?;
         let t=CString::new(tokens).map_err(|_|RecognitionError::InvalidArgument)?;
         let l=CString::new(language.code()).unwrap();
-        NonNull::new(unsafe{convertit_sherpa_qnn_open(m.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32,backend,policy)}).map(Self).ok_or_else(||RecognitionError::Backend("QNN model initialization failed; model or runtime may be incompatible".into()))
+        NonNull::new(unsafe{convertit_sherpa_qnn_open(m.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32,backend,policy)}).map(Self).ok_or_else(||native_error("QNN model initialization failed; model or runtime may be incompatible"))
     }
     pub fn open(model:&str,tokens:&str,language:Language,threads:u32)->Result<Self,RecognitionError>{
         if !(1..=64).contains(&threads)||!std::path::Path::new(model).is_file()||!std::path::Path::new(tokens).is_file(){return Err(RecognitionError::InvalidArgument);}
         let m=CString::new(model).map_err(|_|RecognitionError::InvalidArgument)?;
         let t=CString::new(tokens).map_err(|_|RecognitionError::InvalidArgument)?;
         let l=CString::new(language.code()).unwrap();
-        NonNull::new(unsafe{convertit_sherpa_open(m.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32)}).map(Self).ok_or_else(||RecognitionError::Backend("SenseVoice model load failed".into()))
+        NonNull::new(unsafe{convertit_sherpa_open(m.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32)}).map(Self).ok_or_else(||native_error("SenseVoice model load failed"))
     }
     fn recognize_data(&mut self,pcm:&[f32],mut keep_going:impl FnMut()->bool)->Result<ResultData,RecognitionError>{
         if pcm.is_empty()||pcm.len()>480000||pcm.iter().any(|x|!x.is_finite()||x.abs()>1.0){return Err(RecognitionError::InvalidArgument);}
@@ -111,7 +137,7 @@ impl Context{
         let mut result=ResultData::default();
         let rc=unsafe{convertit_sherpa_run(self.0.as_ptr(),pcm.as_ptr(),pcm.len() as i32,collect,(&mut result as *mut ResultData).cast())};
         if !keep_going(){return Err(RecognitionError::Cancelled);}
-        if rc!=0{return Err(RecognitionError::Backend(format!("Sherpa error {rc}")));}
+        if rc!=0{return Err(native_error(&format!("Sherpa error {rc}")));}
         Ok(result)
     }
     pub fn recognize_text(&mut self,pcm:&[f32],keep_going:impl FnMut()->bool)->Result<String,RecognitionError>{
@@ -125,6 +151,16 @@ impl Context{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn whisper_cue_durations_preserve_gaps(){
+        let tokens=vec![TimedToken{text:"hello".into(),start:0.5,duration:Some(0.5)},TimedToken{text:" world".into(),start:2.0,duration:Some(0.5)}];
+        let cues=whisper_segments(ResultData{text:"hello world".into(),tokens},10000,5000);
+        assert_eq!(cues.len(),2);
+        assert_eq!((cues[0].start_ms,cues[0].end_ms),(10500,11000));
+        assert_eq!((cues[1].start_ms,cues[1].end_ms),(12000,12500));
+        let bad=whisper_segments(ResultData{text:"hello".into(),tokens:vec![TimedToken{text:"hello".into(),start:6.0,duration:Some(1.0)}]},0,5000);
+        assert_eq!((bad[0].start_ms,bad[0].end_ms),(0,5000));
+    }
     #[test]
     fn native_token_timing_and_fallback(){
         let token=|text:&str,start:f32|TimedToken{text:text.into(),start,duration:None};
@@ -181,10 +217,13 @@ impl WhisperContext {
             }
             _=>return Err(RecognitionError::InvalidArgument),
         };
-        NonNull::new(pointer).map(|p|Self(Context(p))).ok_or_else(||RecognitionError::Backend("Whisper-ONNX initialization failed; verify model pair and provider compatibility".into()))
+        NonNull::new(pointer).map(|p|Self(Context(p))).ok_or_else(||native_error("Whisper-ONNX initialization failed; verify model pair and provider compatibility"))
     }
     pub fn recognize_text(&mut self,pcm:&[f32],keep_going:impl FnMut()->bool)->Result<String,RecognitionError>{
         self.0.recognize_text(pcm,keep_going)
+    }
+    pub fn recognize_timed(&mut self,pcm:&[f32],offset:u64,keep_going:impl FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
+        self.0.recognize_data(pcm,keep_going).map(|data|whisper_segments(data,offset,pcm.len() as u64/16))
     }
 }
 #[cfg(test)]

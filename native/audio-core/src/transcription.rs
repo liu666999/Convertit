@@ -212,6 +212,8 @@ pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, l
     let active=std::cell::RefCell::new(&mut keep_going);
     let mut segments:Vec<Segment>=Vec::new();
     let mut failure=None;
+    // Pinned Sherpa Whisper truncates at 2950 feature frames. Bound windows to 29s, not 30s.
+    let chunk_seconds=if recognizer.kind()==EngineKind::WhisperOnnx{chunk_seconds.min(29)}else{chunk_seconds};
     let decoded=stream_speech_pcm(input,chunk_seconds as usize*16000,|offset,pcm|{
         let start=offset/16;
         let end=offset.saturating_add(pcm.len() as u64)/16;
@@ -263,7 +265,7 @@ mod session_cache {
         }
     }
     #[derive(PartialEq,Eq)]
-    pub struct Key {pub files:Vec<FileKey>,pub engine:i32,pub language:i32,pub threads:i32,pub preference:i32,pub policy:i32,pub cache_dir:String}
+    pub struct Key {pub files:Vec<FileKey>,pub engine:i32,pub language:i32,pub threads:i32,pub preference:i32,pub policy:i32,pub cache_dir:String,pub whisper_timestamps:bool}
     pub struct Entry {pub key:Key,pub backend:Box<dyn Recognizer>,pub selected:i32}
     thread_local!{static CACHE:RefCell<Option<Entry>>=RefCell::new(None);}
     pub fn take(key:&Key)->Option<Entry>{
@@ -282,7 +284,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_relea
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,cache_dir:jni::objects::JString,profile_dir:jni::objects::JString,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,whisper_timestamps:jni::sys::jboolean,cache_dir:jni::objects::JString,profile_dir:jni::objects::JString,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
@@ -301,6 +303,10 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             artifacts.0.push((key,std::env::var_os(key)));
             if value.is_empty(){std::env::remove_var(key);}else{std::env::set_var(key,value);}
         }
+        let whisper_timestamps=whisper_timestamps!=0 && engine==2 && cfg!(feature="sherpa-qnn");
+        let timestamp_key="CONVERTIT_WHISPER_TIMESTAMPS";
+        artifacts.0.push((timestamp_key,std::env::var_os(timestamp_key)));
+        std::env::set_var(timestamp_key,if whisper_timestamps{"1"}else{"0"});
         let reuse_session=if profile_dir.is_empty(){reuse_session}else{0};
         let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
         let tokens:String=env.get_string(&tokens).map_err(|e|e.to_string())?.into();
@@ -320,7 +326,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             let decoder=std::path::Path::new(&model).with_file_name("decoder.onnx");
             files.push(session_cache::FileKey::new(decoder.to_str().ok_or("Invalid decoder path")?)?);
         }
-        let key=session_cache::Key{files,engine,language:language as i32,threads,preference,policy,cache_dir:cache_dir.clone()};
+        let key=session_cache::Key{files,engine,language:language as i32,threads,preference,policy,cache_dir:cache_dir.clone(),whisper_timestamps};
         let reused=if reuse_session!=0{session_cache::take(&key)}else{session_cache::clear();None};
         let mut selected=4i32;
         let was_reused=reused.is_some();
@@ -387,6 +393,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_capab
     if engine==0 && std::panic::catch_unwind(whisper::vulkan_device_count).unwrap_or(0)>0 {flags|=2;}
     #[cfg(feature="sherpa-qnn")]
     if matches!(engine,1|2){flags|=sherpa::qnn_flags()<<2;}
+    if engine==2 && cfg!(feature="sherpa-qnn"){flags|=16;}
     flags
 }
 
@@ -404,8 +411,6 @@ impl Recognizer for sherpa::WhisperContext{
     fn kind(&self)->EngineKind{EngineKind::WhisperOnnx}
     fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,_language:Language,
         _threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
-        let text=self.recognize_text(pcm,keep_going)?;
-        if text.trim().is_empty(){return Ok(Vec::new());}
-        Ok(vec![Segment{start_ms:offset_ms,end_ms:offset_ms.saturating_add(pcm.len() as u64/16),text}])
+        self.recognize_timed(pcm,offset_ms,keep_going)
     }
 }

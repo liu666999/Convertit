@@ -31,7 +31,7 @@ object SpeechCore {
     }
     fun languages(engine: Engine): List<Language> = if (engine == Engine.SHERPA) Language.entries.take(6)
         else Language.entries.filter { it != Language.CANTONESE }
-    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false) {
+    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false) {
         init { require(chunkSeconds in 5..30) }
     }
     enum class Format { TXT, SRT, VTT }
@@ -64,6 +64,9 @@ object SpeechCore {
             if (flags and 8 != 0) add(Acceleration.QNN_GPU)
         }
     } catch (_: LinkageError) { emptyList() }
+    fun supportsWhisperTimestamps(): Boolean = try {
+        System.loadLibrary("convertit_audio_core"); capabilitiesNative(Engine.WHISPER_ONNX.ordinal) and 16 != 0
+    } catch (_: LinkageError) { false }
     // All native contexts live on one thread. The idle cleanup runs on that same thread.
     private val worker = ScheduledThreadPoolExecutor(1) { runnable -> Thread(runnable,"ConvertIt-ASR").apply { isDaemon = true } }.apply { removeOnCancelPolicy = true }
     private var idleRelease: ScheduledFuture<*>? = null
@@ -80,7 +83,7 @@ object SpeechCore {
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,
-        language: Int, threads: Int, format: Int, preference: Int, policy: Int, chunkSeconds: Int, skipQuietChunks: Boolean, reuseSession: Boolean, cacheDir: String, profileDir: String, callback: Callback
+        language: Int, threads: Int, format: Int, preference: Int, policy: Int, chunkSeconds: Int, skipQuietChunks: Boolean, reuseSession: Boolean, whisperTimestamps: Boolean, cacheDir: String, profileDir: String, callback: Callback
     ): String
 
     /** Blocking offline recognition; invoke on an IO worker. */
@@ -101,7 +104,7 @@ object SpeechCore {
                 check(callback.keepGoing()) { "Recognition cancelled" }
                 transcribeNative(input.absolutePath, model.absolutePath,
                     tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,
-                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, options.reuseSession && profileDir == null, cacheDir?.absolutePath.orEmpty(), profileDir?.absolutePath.orEmpty(), callback)
+                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, options.reuseSession && profileDir == null, options.whisperTimestamps && engine == Engine.WHISPER_ONNX, cacheDir?.absolutePath.orEmpty(), profileDir?.absolutePath.orEmpty(), callback)
             } catch (e: Throwable) {
                 releaseOnWorker()
                 throw e

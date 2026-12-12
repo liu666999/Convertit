@@ -1,8 +1,19 @@
 #include "sherpa-onnx/c-api/c-api.h"
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
+#ifdef __cplusplus
+#include <exception>
+static thread_local char convertit_sherpa_error[2048]={0};
+static void convertit_sherpa_set_error(const char *message){snprintf(convertit_sherpa_error,sizeof(convertit_sherpa_error),"%s",message?message:"Unknown exception");}
+const char *convertit_sherpa_last_error(void){return convertit_sherpa_error;}
+#else
+static void convertit_sherpa_set_error(const char *message){(void)message;}
+const char *convertit_sherpa_last_error(void){return "";}
+#endif
 typedef int (*text_sink)(void *,const char *,int32_t,const char *const *,const float *,const float *);
 const void *convertit_sherpa_open_provider(const char *model,const char *tokens,const char *language,int32_t threads,const char *provider){
+    convertit_sherpa_set_error("");
     SherpaOnnxOfflineRecognizerConfig c={0};
     c.feat_config.sample_rate=16000;
     c.feat_config.feature_dim=80;
@@ -15,7 +26,7 @@ const void *convertit_sherpa_open_provider(const char *model,const char *tokens,
     c.model_config.model_type="sense_voice";
     c.decoding_method="greedy_search";
 #ifdef __cplusplus
-    try { return SherpaOnnxCreateOfflineRecognizer(&c); } catch (...) { return nullptr; }
+    try { return SherpaOnnxCreateOfflineRecognizer(&c); } catch (const std::exception &e) { convertit_sherpa_set_error(e.what()); return nullptr; } catch (...) { convertit_sherpa_set_error("Unknown recognizer initialization error"); return nullptr; }
 #else
     return SherpaOnnxCreateOfflineRecognizer(&c);
 #endif
@@ -24,6 +35,7 @@ const void *convertit_sherpa_open(const char *model,const char *tokens,const cha
     return convertit_sherpa_open_provider(model,tokens,language,threads,"cpu");
 }
 const void *convertit_sherpa_whisper_open_provider(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads,const char *provider){
+    convertit_sherpa_set_error("");
     SherpaOnnxOfflineRecognizerConfig c={0};
     c.feat_config.sample_rate=16000;
     c.feat_config.feature_dim=80;
@@ -38,7 +50,7 @@ const void *convertit_sherpa_whisper_open_provider(const char *encoder,const cha
     c.model_config.model_type="whisper";
     c.decoding_method="greedy_search";
 #ifdef __cplusplus
-    try { return SherpaOnnxCreateOfflineRecognizer(&c); } catch (...) { return nullptr; }
+    try { return SherpaOnnxCreateOfflineRecognizer(&c); } catch (const std::exception &e) { convertit_sherpa_set_error(e.what()); return nullptr; } catch (...) { convertit_sherpa_set_error("Unknown recognizer initialization error"); return nullptr; }
 #else
     return SherpaOnnxCreateOfflineRecognizer(&c);
 #endif
@@ -50,19 +62,22 @@ void convertit_sherpa_close(const void *p){
     if(p)SherpaOnnxDestroyOfflineRecognizer((const SherpaOnnxOfflineRecognizer *)p);
 }
 int convertit_sherpa_run(const void *p,const float *pcm,int32_t n,text_sink sink,void *opaque){
+    convertit_sherpa_set_error("");
     if(!p||!pcm||n<=0||!sink)return -1;
     const SherpaOnnxOfflineRecognizer *recognizer=(const SherpaOnnxOfflineRecognizer *)p;
-    const SherpaOnnxOfflineStream *stream=SherpaOnnxCreateOfflineStream(recognizer);
-    if(!stream)return -2;
-    const SherpaOnnxOfflineRecognizerResult *result;
+    const SherpaOnnxOfflineStream *stream=NULL;
+    const SherpaOnnxOfflineRecognizerResult *result=NULL;
 #ifdef __cplusplus
     try {
 #endif
+    stream=SherpaOnnxCreateOfflineStream(recognizer);
+    if(!stream)return -2;
     SherpaOnnxAcceptWaveformOffline(stream,16000,pcm,n);
     SherpaOnnxDecodeOfflineStream(recognizer,stream);
     result=SherpaOnnxGetOfflineStreamResult(stream);
 #ifdef __cplusplus
-    } catch (...) { SherpaOnnxDestroyOfflineStream(stream); return -4; }
+    } catch (const std::exception &e) { convertit_sherpa_set_error(e.what()); if(stream)SherpaOnnxDestroyOfflineStream(stream); return -4; }
+      catch (...) { convertit_sherpa_set_error("Unknown inference error"); if(stream)SherpaOnnxDestroyOfflineStream(stream); return -4; }
 #endif
     int rc=result&&result->text?sink(opaque,result->text,result->count,result->tokens_arr,result->timestamps,result->durations):-3;
     if(result)SherpaOnnxDestroyOfflineRecognizerResult(result);
