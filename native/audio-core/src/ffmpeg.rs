@@ -2223,3 +2223,40 @@ mod audio_roundtrip_tests {
         assert_eq!(actual,samples);
     }
 }
+
+#[cfg(test)]
+mod mp3_roundtrip_tests {
+    use super::*;
+    #[test]
+    fn mp3_rate_modes_decode_nonempty_audio() {
+        let dir=std::env::temp_dir().join(format!("convertit-mp3-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let source=dir.join("source.wav");
+        let rate=44100u32;
+        let mut wav=Vec::new();
+        let bytes=rate*2;
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());wav.extend_from_slice(&(rate*2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");wav.extend_from_slice(&bytes.to_le_bytes());
+        for i in 0..rate {
+            let x=(12000.0*(2.0*std::f64::consts::PI*440.0*i as f64/rate as f64).sin()) as i16;
+            wav.extend_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(&source,wav).unwrap();
+        for (name,control) in [("cbr",Mp3RateControl::Cbr(128)),("vbr",Mp3RateControl::Vbr(2)),("abr",Mp3RateControl::Abr(128))] {
+            let target=dir.join(format!("{name}.mp3"));
+            assert!(encode_mp3_mode(source.to_str().unwrap(),&target,rate,1,control,ResampleQuality::Standard,||true).is_ok(),"{name} encode failed");
+            let mut count=0usize;
+            let mut energy=0.0;
+            assert!(decode_f64(target.to_str().unwrap(),rate,1,|pcm|{
+                count+=pcm.len();energy+=pcm.iter().map(|x|x*x).sum::<f64>();true
+            }).is_ok(),"{name} decode failed");
+            assert!((42000..=47000).contains(&count),"{name} unexpected sample count {count}");
+            assert!(energy/count as f64>0.01,"{name} silent output");
+        }
+    }
+}
