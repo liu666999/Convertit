@@ -1499,3 +1499,59 @@ mod wav_metadata_tests{
         assert_eq!(&h[..4],b"RF64");
     }
 }
+
+#[derive(Clone,Debug)]
+pub enum TagPolicy {
+    Preserve,
+    Clear,
+    Replace(Vec<MetadataTag>),
+    Edit { remove:Vec<String>, set:Vec<MetadataTag> },
+}
+#[derive(Clone,Debug)]
+pub enum CoverPolicy { Preserve, Clear, Replace(Vec<CoverArt>) }
+#[derive(Clone,Debug)]
+pub struct MetadataPolicy { pub tags:TagPolicy, pub covers:CoverPolicy }
+#[derive(Clone,Debug)]
+pub struct ResolvedMetadata { pub tags:Vec<MetadataTag>, pub covers:Vec<CoverArt> }
+impl MetadataPolicy {
+    pub fn resolve(&self,input:&str)->Result<ResolvedMetadata,WavError>{
+        let tags=match &self.tags{
+            TagPolicy::Preserve=>read_metadata(input).map_err(WavError::Decode)?,
+            TagPolicy::Clear=>Vec::new(),
+            TagPolicy::Replace(tags)=>tags.clone(),
+            TagPolicy::Edit{remove,set}=>{
+                let mut tags=read_metadata(input).map_err(WavError::Decode)?;
+                tags.retain(|t|!remove.iter().any(|k|k.eq_ignore_ascii_case(&t.key))
+                    && !set.iter().any(|v|v.key.eq_ignore_ascii_case(&t.key)));
+                tags.extend(set.iter().cloned());tags
+            }
+        };
+        // Pictures are managed separately, not as ordinary text comments.
+        let tags:Vec<_>=tags.into_iter().filter(|t|!t.key.eq_ignore_ascii_case("METADATA_BLOCK_PICTURE")
+            && !t.key.eq_ignore_ascii_case("COVERART") && !t.key.eq_ignore_ascii_case("COVERARTMIME")).collect();
+        NativeTags::new(&tags)?;
+        let covers=match &self.covers{
+            CoverPolicy::Preserve=>read_covers(input).map_err(WavError::Decode)?,
+            CoverPolicy::Clear=>Vec::new(),
+            CoverPolicy::Replace(c)=>c.clone(),
+        };
+        let mut total=0usize;
+        if covers.len()>16{return Err(WavError::InvalidArgument);}
+        for c in &covers{
+            total=total.checked_add(c.data.len()).ok_or(WavError::TooLarge)?;
+            if c.data.is_empty()||c.data.len()>16*1024*1024||total>32*1024*1024{return Err(WavError::InvalidArgument);}
+        }
+        Ok(ResolvedMetadata{tags,covers})
+    }
+}
+#[cfg(test)]
+mod metadata_policy_tests{
+    use super::*;
+    #[test]
+    fn clear_and_replace_do_not_read_source(){
+        let policy=MetadataPolicy{tags:TagPolicy::Replace(vec![MetadataTag{key:"title".into(),value:"新标题".into(),scope:MetadataScope::Container}]),covers:CoverPolicy::Clear};
+        let result=policy.resolve("nonexistent").unwrap();
+        assert_eq!(result.tags[0].value,"新标题");
+        assert!(result.covers.is_empty());
+    }
+}
