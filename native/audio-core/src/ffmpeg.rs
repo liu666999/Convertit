@@ -1763,6 +1763,27 @@ impl ConversionEngine{
         notify(progress_snapshot(if result.is_ok(){ProgressPhase::Completed}else if cancelled{ProgressPhase::Cancelled}else{ProgressPhase::Failed},total,start.elapsed()));
         result
     }
+    pub fn convert_unique_with_progress(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut keep_going:impl FnMut()->bool,mut notify:impl FnMut(ConversionProgress))->Result<std::path::PathBuf,ConversionError>{
+        let active=PROGRESS_COUNTER.with(|s|{let mut s=s.borrow_mut();if s.is_some(){true}else{*s=Some(ProgressCounter{frames:0,rate:0});false}});
+        if active{return Err(ConversionError::Audio(WavError::InvalidArgument));}
+        let _guard=ProgressGuard;
+        let start=std::time::Instant::now();
+        notify(progress_snapshot(ProgressPhase::Preparing,None,start.elapsed()));
+        let total=probe_source(input).ok().and_then(|s|s.audio.duration_us);
+        let mut last=std::time::Instant::now();
+        let mut cancelled=false;
+        let result=Self::convert_unique(input,output,target,policy,||{
+            if !keep_going(){cancelled=true;return false;}
+            if last.elapsed()>=std::time::Duration::from_millis(100){
+                notify(progress_snapshot(ProgressPhase::Processing,total,start.elapsed()));
+                last=std::time::Instant::now();
+            }
+            true
+        });
+        notify(progress_snapshot(if result.is_ok(){ProgressPhase::Completed}else if cancelled{ProgressPhase::Cancelled}else{ProgressPhase::Failed},total,start.elapsed()));
+        result
+    }
 }
 
 #[derive(Clone)]
@@ -1774,6 +1795,7 @@ struct TaskState {
     cancelled:std::sync::atomic::AtomicBool,
     started:std::sync::atomic::AtomicBool,
     progress:std::sync::Mutex<ConversionProgress>,
+    actual_output:std::sync::Mutex<Option<std::path::PathBuf>>,
 }
 static NEXT_TASK_ID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 impl ConversionTask {
@@ -1782,6 +1804,7 @@ impl ConversionTask {
             state:std::sync::Arc::new(TaskState{
                 cancelled:std::sync::atomic::AtomicBool::new(false),
                 started:std::sync::atomic::AtomicBool::new(false),
+                actual_output:Default::default(),
                 progress:std::sync::Mutex::new(ConversionProgress{phase:ProgressPhase::Preparing,processed_us:0,total_us:None,percent:None,speed:None,remaining_us:None})
             })}
     }
@@ -1790,6 +1813,29 @@ impl ConversionTask {
     pub fn is_cancelled(&self)->bool{self.state.cancelled.load(std::sync::atomic::Ordering::Acquire)}
     pub fn progress(&self)->ConversionProgress{
         *self.state.progress.lock().unwrap_or_else(|e|e.into_inner())
+    }
+    pub fn actual_output(&self)->Option<std::path::PathBuf>{
+        self.state.actual_output.lock().unwrap_or_else(|e|e.into_inner()).clone()
+    }
+    pub fn run_unique(&self,input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut notify:impl FnMut(ConversionProgress))->Result<(),ConversionError>{
+        if self.state.started.swap(true,std::sync::atomic::Ordering::AcqRel){
+            return Err(ConversionError::Audio(WavError::InvalidArgument));
+        }
+        let mut terminal=None;
+        let result=ConversionEngine::convert_unique_with_progress(input,output,target,policy,||!self.is_cancelled(),|p|{
+            if matches!(p.phase,ProgressPhase::Completed|ProgressPhase::Failed|ProgressPhase::Cancelled){terminal=Some(p);}
+            else{
+                *self.state.progress.lock().unwrap_or_else(|e|e.into_inner())=p;
+                notify(p);
+            }
+        });
+        if let Ok(path)=&result{*self.state.actual_output.lock().unwrap_or_else(|e|e.into_inner())=Some(path.clone());}
+        if let Some(p)=terminal{
+            *self.state.progress.lock().unwrap_or_else(|e|e.into_inner())=p;
+            notify(p);
+        }
+        result.map(|_|())
     }
     pub fn run(&self,input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
         mut notify:impl FnMut(ConversionProgress))->Result<(),ConversionError>{
@@ -1919,7 +1965,7 @@ impl BatchQueue {
                     let next=self.pending.lock().unwrap_or_else(|e|e.into_inner()).pop_front();
                     let Some((id,req))=next else{break;};
                     let result=match self.manager.get(id){
-                        Some(task)=>task.run(&req.input,&req.output,req.target.clone(),&req.policy,|_|{}),
+                        Some(task)=>task.run_unique(&req.input,&req.output,req.target.clone(),&req.policy,|_|{}),
                         None=>Err(ConversionError::Audio(WavError::InvalidArgument)),
                     };
                     if result.is_err(){self.retryable.lock().unwrap_or_else(|e|e.into_inner()).insert(id,req);}
@@ -2059,7 +2105,7 @@ impl BatchQueue {
                     };
                     let Some((id,req))=next else{break;};
                     let result=match self.manager.get(id){
-                        Some(task)=>task.run(&req.input,&req.output,req.target.clone(),&req.policy,|_|{}),
+                        Some(task)=>task.run_unique(&req.input,&req.output,req.target.clone(),&req.policy,|_|{}),
                         None=>Err(ConversionError::Audio(WavError::InvalidArgument)),
                     };
                     if result.is_err(){self.retryable.lock().unwrap_or_else(|e|e.into_inner()).insert(id,req);}
@@ -2138,3 +2184,9 @@ impl OutputStage{
     }
 }
 impl Drop for OutputStage{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+
+impl BatchQueue{
+    pub fn actual_output(&self,id:u64)->Option<std::path::PathBuf>{
+        self.manager.get(id).and_then(|t|t.actual_output())
+    }
+}
