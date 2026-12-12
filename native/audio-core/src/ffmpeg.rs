@@ -299,14 +299,24 @@ extern "C" fn receive_f64<F: FnMut(&[f64]) -> bool>(
         Err(_) => { s.error = Some(DecodeError::CallbackPanicked); 1 }
     }
 }
+extern "C" {
+    fn convertit_decode_f64_layout(path: *const c_char, rate: i32, channels: i32, mask: u64,
+        sink: extern "C" fn(*mut c_void, *const f64, i32, i32) -> i32, opaque: *mut c_void) -> i32;
+}
 pub fn decode_f64<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, channels: u32,
     callback: F) -> Result<(), DecodeError> {
+    decode_f64_layout(path, rate, ChannelLayout::standard(channels).ok_or(DecodeError::InvalidArgument)?, callback)
+}
+pub fn decode_f64_layout<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, layout: ChannelLayout,
+    callback: F) -> Result<(), DecodeError> {
+    let channels = layout.channels();
+    if ChannelLayout::from_mask(u64::from(layout.mask)).is_none() { return Err(DecodeError::InvalidArgument); }
     if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
         return Err(DecodeError::InvalidArgument);
     }
     let path = CString::new(path).map_err(|_| DecodeError::InvalidArgument)?;
     let mut s = FloatSink { callback, channels: channels as i32, error: None };
-    let ret = unsafe { convertit_decode_f64(path.as_ptr(), rate as i32, channels as i32,
+    let ret = unsafe { convertit_decode_f64_layout(path.as_ptr(), rate as i32, channels as i32, u64::from(layout.mask),
         receive_f64::<F>, (&mut s as *mut FloatSink<F>).cast()) };
     if let Some(e) = s.error { return Err(e); }
     if ret < 0 { Err(DecodeError::Native(ret)) } else { Ok(()) }
@@ -336,9 +346,14 @@ impl WavDepth {
     }
 }
 fn precision_header(rate: u32, channels: u32, depth: WavDepth, size: u64) -> Vec<u8> {
+    precision_layout_header(rate, ChannelLayout::standard(channels).expect("validated channels"), depth, size)
+}
+fn precision_layout_header(rate: u32, layout: ChannelLayout, depth: WavDepth, size: u64) -> Vec<u8> {
+    let channels = layout.channels();
+    let extensible = channels > 2 || layout.mask != CHANNEL_MASKS[channels as usize];
     let align = channels * u32::from(depth.bits()) / 8;
     let frames = size / u64::from(align);
-    let header_len = precision_header_len(channels, depth);
+    let header_len = if extensible { if depth.float() {116} else {104} } else { precision_header_len(channels, depth) };
     let riff_size = header_len - 8 + size + (size & 1);
     let rf64 = riff_size > u32::MAX as u64;
     let mut h = Vec::new();
@@ -352,17 +367,17 @@ fn precision_header(rate: u32, channels: u32, depth: WavDepth, size: u64) -> Vec
     }
     h.extend_from_slice(&0u32.to_le_bytes());
     h.extend_from_slice(b"fmt ");
-    h.extend_from_slice(&(if channels > 2 {40u32} else if depth.float() {18u32} else {16u32}).to_le_bytes());
-    h.extend_from_slice(&(if channels > 2 {0xfffeu16} else if depth.float() {3u16} else {1u16}).to_le_bytes());
+    h.extend_from_slice(&(if extensible {40u32} else if depth.float() {18u32} else {16u32}).to_le_bytes());
+    h.extend_from_slice(&(if extensible {0xfffeu16} else if depth.float() {3u16} else {1u16}).to_le_bytes());
     h.extend_from_slice(&(channels as u16).to_le_bytes());
     h.extend_from_slice(&rate.to_le_bytes());
     h.extend_from_slice(&(rate * align).to_le_bytes());
     h.extend_from_slice(&(align as u16).to_le_bytes());
     h.extend_from_slice(&depth.bits().to_le_bytes());
-    if channels > 2 {
+    if extensible {
         h.extend_from_slice(&22u16.to_le_bytes());
         h.extend_from_slice(&depth.bits().to_le_bytes());
-        h.extend_from_slice(&CHANNEL_MASKS[channels as usize].to_le_bytes());
+        h.extend_from_slice(&layout.mask.to_le_bytes());
         h.extend_from_slice(&(if depth.float() {3u32} else {1u32}).to_le_bytes());
         h.extend_from_slice(&[0,0,16,0,128,0,0,170,0,56,155,113]);
     } else if depth.float() {
@@ -400,19 +415,26 @@ impl Noise {
 
 pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: u32,
     channels: u32, depth: WavDepth, dither: Dither, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    let layout = ChannelLayout::standard(channels).ok_or(WavError::InvalidArgument)?;
+    encode_layout_wav(input, output, rate, layout, depth, dither, keep_going)
+}
+pub fn encode_layout_wav(input: &str, output: &std::path::Path, rate: u32,
+    layout: ChannelLayout, depth: WavDepth, dither: Dither, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
     use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
+    let channels = layout.channels();
+    if ChannelLayout::from_mask(u64::from(layout.mask)).is_none() { return Err(WavError::InvalidArgument); }
     if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
         return Err(WavError::InvalidArgument);
     }
     let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?;
     let result = (|| {
         let mut w = BufWriter::new(file);
-        w.write_all(&precision_header(rate, channels, depth, 0)).map_err(WavError::Io)?;
+        w.write_all(&precision_layout_header(rate, layout, depth, 0)).map_err(WavError::Io)?;
         let mut size = 0u64;
         let mut error = None;
         let mut bytes = Vec::with_capacity(32768);
         let mut noise = match dither { Dither::Tpdf { seed } if !depth.float() => Some(Noise(if seed == 0 { 1 } else { seed })), _ => None };
-        let decoded = decode_f64(input, rate, channels, |pcm| {
+        let decoded = decode_f64_layout(input, rate, layout, |pcm| {
             for chunk in pcm.chunks(4096) {
                 if !keep_going() { return false; }
                 bytes.clear();
@@ -433,7 +455,7 @@ pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: 
         if size == 0 { return Err(WavError::InvalidArgument); }
         if size & 1 != 0 { w.write_all(&[0]).map_err(WavError::Io)?; }
         w.seek(SeekFrom::Start(0)).map_err(WavError::Io)?;
-        w.write_all(&precision_header(rate, channels, depth, size)).map_err(WavError::Io)?;
+        w.write_all(&precision_layout_header(rate, layout, depth, size)).map_err(WavError::Io)?;
         w.flush().map_err(WavError::Io)
     })();
     if result.is_err() { let _ = std::fs::remove_file(output); }
@@ -603,5 +625,19 @@ mod layout_tests {
         assert_eq!(side.channels(),6);
         assert_ne!(rear,side);
         assert!(ChannelLayout::from_mask(1u64<<40).is_none());
+    }
+}
+
+#[cfg(test)]
+mod explicit_layout_tests {
+    use super::*;
+    #[test]
+    fn rear_and_side_headers() {
+        for mask in [0x3f,0x60f,0x30] {
+            let layout = ChannelLayout::from_mask(mask).unwrap();
+            let h = precision_layout_header(48000,layout,WavDepth::I24,0);
+            assert_eq!(h.len(),104);
+            assert_eq!(u32::from_le_bytes(h[76..80].try_into().unwrap()),mask as u32);
+        }
     }
 }
