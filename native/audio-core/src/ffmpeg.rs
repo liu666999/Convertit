@@ -895,3 +895,94 @@ pub fn supported_flac_depths(rate: u32, layout: ChannelLayout, compression: u8) 
     [WavDepth::U8,WavDepth::I16,WavDepth::I24,WavDepth::I32].into_iter()
         .filter(|&depth| probe_flac_capability(rate,layout,depth,compression).is_ok()).collect()
 }
+
+extern "C" {
+    fn convertit_lossy_capability(format: i32, rate: i32, channels: i32, bitrate: i32) -> i32;
+    fn convertit_lossy_open_f64(out: *mut *mut c_void, path: *const c_char,
+        format: i32, rate: i32, channels: i32, bitrate: i32) -> i32;
+    fn convertit_lossy_write_f64(enc: *mut c_void, pcm: *const f64, frames: i32) -> i32;
+}
+#[derive(Clone, Copy)]
+pub struct LossyOptions {
+    pub format: OutputFormat,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bitrate_kbps: u32,
+    pub quality: ResampleQuality,
+}
+impl LossyOptions {
+    fn native_params(self) -> Result<(i32,i32),DecodeError> {
+        let format = match self.format {
+            OutputFormat::Aac=>1, OutputFormat::M4a=>2,
+            OutputFormat::Ogg=>3, OutputFormat::Opus=>4,
+            _=>return Err(DecodeError::InvalidArgument),
+        };
+        if !(8000..=192000).contains(&self.sample_rate) ||
+            !(1..=2).contains(&self.channels) || !(1..=1000).contains(&self.bitrate_kbps) {
+            return Err(DecodeError::InvalidArgument);
+        }
+        Ok((format,(self.bitrate_kbps*1000) as i32))
+    }
+}
+pub fn probe_lossy_capability(options: LossyOptions) -> Result<(),DecodeError> {
+    let (format,bitrate)=options.native_params()?;
+    let ret=unsafe {convertit_lossy_capability(format,options.sample_rate as i32,options.channels as i32,bitrate)};
+    if ret<0 {Err(DecodeError::Native(ret))} else {Ok(())}
+}
+pub fn encode_lossy(input: &str, output: &std::path::Path, options: LossyOptions,
+    mut keep_going: impl FnMut()->bool) -> Result<(),WavError> {
+    let (format,bitrate)=options.native_params().map_err(WavError::Decode)?;
+    probe_lossy_capability(options).map_err(WavError::Decode)?;
+    let layout=ChannelLayout::standard(options.channels).ok_or(WavError::InvalidArgument)?;
+    let channels=options.channels as usize;
+    let path=CString::new(output.to_str().ok_or(WavError::InvalidArgument)?).map_err(|_|WavError::InvalidArgument)?;
+    let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    check_space(parent,65536)?;
+    drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
+    let result=(|| {
+        let mut ptr=std::ptr::null_mut();
+        let ret=unsafe {convertit_lossy_open_f64(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate)};
+        if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
+        if ptr.is_null(){return Err(WavError::InvalidArgument);}
+        let encoder=FlacEncoder(ptr);
+        let mut error=None;
+        let mut samples_since_check=262144usize;
+        let mut wrote=false;
+        let decoded=decode_f64_quality(input,options.sample_rate,layout,options.quality,|samples|{
+            for chunk in samples.chunks(4096*channels) {
+                if !keep_going(){return false;}
+                if chunk.len()%channels!=0 {error=Some(WavError::InvalidArgument);return false;}
+                if samples_since_check>=262144 {
+                    if let Err(e)=check_space(parent,65536){error=Some(e);return false;}
+                    samples_since_check=0;
+                }
+                samples_since_check+=chunk.len();
+                let ret=unsafe {convertit_lossy_write_f64(encoder.0,chunk.as_ptr(),(chunk.len()/channels) as i32)};
+                if ret<0 {error=Some(WavError::Decode(DecodeError::Native(ret)));return false;}
+                wrote=true;
+            }
+            true
+        });
+        if let Some(e)=error{return Err(e);}
+        decoded.map_err(WavError::Decode)?;
+        if !wrote{return Err(WavError::InvalidArgument);}
+        if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+        let ret=unsafe {convertit_encoder_finish(encoder.0)};
+        if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
+        Ok(())
+    })();
+    if result.is_err(){let _=std::fs::remove_file(output);}
+    result
+}
+#[cfg(test)]
+mod lossy_options_tests {
+    use super::*;
+    #[test]
+    fn validates_native_parameters(){
+        let o=LossyOptions{format:OutputFormat::Aac,sample_rate:48000,channels:2,bitrate_kbps:128,quality:ResampleQuality::Standard};
+        assert_eq!(o.native_params(),Ok((1,128000)));
+        assert!(LossyOptions{bitrate_kbps:u32::MAX,..o}.native_params().is_err());
+        assert!(LossyOptions{format:OutputFormat::Wav,..o}.native_params().is_err());
+        assert!(LossyOptions{channels:0,..o}.native_params().is_err());
+    }
+}
