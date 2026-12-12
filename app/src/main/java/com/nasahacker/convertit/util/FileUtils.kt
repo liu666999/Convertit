@@ -21,6 +21,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.nasahacker.convertit.nativecore.AudioCore
 import com.arthenica.mobileffmpeg.Config
 import com.arthenica.mobileffmpeg.FFmpeg
 import com.nasahacker.convertit.R
@@ -42,7 +43,7 @@ object FileUtils {
         if (isStoragePermissionGranted(activity)) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "audio/*"
+                type = "*/*"
                 // Allow multiple file selection
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
@@ -321,75 +322,49 @@ object FileUtils {
         onSuccess: (List<String>) -> Unit,  // Success callback with a list of file paths
         onFailure: (String) -> Unit         // Failure callback with error message
     ) {
-        val outputPaths = mutableListOf<String>()  // To store paths of successfully converted files
-
-        // Create a directory named "ConvertIt" inside the device's default Music directory
-        val musicDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            "ConvertIt"
-        )
-        if (!musicDir.exists()) {
-            musicDir.mkdirs() // Create the directory if it doesn't exist
-        }
-
-        uris.forEach { uri ->
-            // Copy the file to the app's internal storage
-            val inputPath = copyUriToInternalStorage(context, uri)
-            if (inputPath == null) {
-                Log.e("AudioConverterUtil", "Failed to copy file from Uri: $uri")
-                onFailure("Failed to copy file from Uri: $uri")
-                return
-            }
-
-            // Extract file name and replace extension with the desired output format
-            val fileNameWithoutExtension = File(inputPath).nameWithoutExtension
-            val outputFilePath = File(
-                musicDir,
-                "$fileNameWithoutExtension${outputFormat.extension}"
-            ).absolutePath
-
-            // Get the audio codec dynamically based on the selected output format
-            val audioCodec = AudioCodec.fromFormat(outputFormat).codec
-
-            try {
-                // FFmpeg command to convert audio with the specified format and bitrate, preserving metadata and cover art
-                val command = arrayOf(
-                    "-y",                      // Overwrite output files
-                    "-i", inputPath,            // Input file
-                    "-map", "0",                // Map all streams from the input
-                    "-map_metadata", "0",       // Copy all metadata from input to output
-                    "-c:a", audioCodec,         // Codec for audio (dynamically determined)
-                    "-b:a", bitrate.bitrate,    // Audio bitrate
-                    "-c:v", "copy",             // Copy the cover art without re-encoding
-                    outputFilePath              // Output file
-                )
-
-                // Run the FFmpeg command asynchronously
-                FFmpeg.executeAsync(command) { _, returnCode ->
-                    if (returnCode == Config.RETURN_CODE_SUCCESS) {
-                        Log.d(
-                            "AudioConverterUtil",
-                            "Conversion successful, file saved to: $outputFilePath"
-                        )
-                        outputPaths.add(outputFilePath) // Add successful output path to list
-
-                        // If all conversions are done, trigger the success callback
-                        if (outputPaths.size == uris.size) {
-                            onSuccess(outputPaths)
+        val outputPaths = mutableListOf<String>()
+        try {
+            require(uris.isNotEmpty()) { "No input files" }
+            val musicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "ConvertIt")
+            check(musicDir.isDirectory || musicDir.mkdirs()) { "Cannot create output directory" }
+            for (uri in uris) {
+                val work = File(context.cacheDir, "convert-" + java.util.UUID.randomUUID())
+                check(work.mkdir()) { "Cannot create temporary directory" }
+                try {
+                    val name = getFileName(context.contentResolver, uri).substringAfterLast('/').substringAfterLast('\\')
+                    val source = File(work, "source")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        source.outputStream().use { input.copyTo(it) }
+                    } ?: error("Cannot open input")
+                    val codec = source.inputStream().use { AudioCore.detect(it) }
+                    val silk = codec == AudioCore.Codec.SILK || codec == AudioCore.Codec.TENCENT_SILK
+                    val input = if (silk) {
+                        File(work, "decoded.wav").also {
+                            val result = AudioCore.decodeSilk(source, it)
+                            check(result == 0) { "SILK decoding failed ($result)" }
                         }
-                    } else {
-                        Log.e(
-                            "AudioConverterUtil",
-                            "Conversion failed with return code: $returnCode"
-                        )
-                        onFailure("Conversion failed for file: $inputPath with return code: $returnCode")
+                    } else source
+                    val stem = name.substringBeforeLast('.').ifBlank { "audio" }
+                    var output = File(musicDir, stem + outputFormat.extension)
+                    var index = 1
+                    while (output.exists()) {
+                        output = File(musicDir, "$stem-${index++}" + outputFormat.extension)
                     }
+                    val command = arrayOf("-n", "-i", input.absolutePath, "-map", "0",
+                        "-map_metadata", "0", "-c:a", AudioCodec.fromFormat(outputFormat).codec,
+                        "-b:a", bitrate.bitrate, "-c:v", "copy", output.absolutePath)
+                    val result = FFmpeg.execute(command)
+                    check(result == Config.RETURN_CODE_SUCCESS) { "FFmpeg conversion failed ($result)" }
+                    outputPaths.add(output.absolutePath)
+                } finally {
+                    work.deleteRecursively()
                 }
-            } catch (e: Exception) {
-                Log.e("AudioConverterUtil", "Exception during conversion: ${e.message}")
-                onFailure("Exception during conversion for file: $inputPath - ${e.message}")
             }
+        } catch (e: Exception) {
+            onFailure(e.message ?: "Conversion failed")
+            return
         }
+        onSuccess(outputPaths)
     }
 
     fun handleNotificationPermission(activity: Activity) {
