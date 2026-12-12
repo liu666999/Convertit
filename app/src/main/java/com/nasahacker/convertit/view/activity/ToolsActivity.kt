@@ -1,0 +1,101 @@
+package com.nasahacker.convertit.view.activity
+
+import android.content.Intent
+import android.os.Bundle
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.nasahacker.convertit.nativecore.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class ToolsActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                Surface(Modifier.fillMaxSize()) { Tools() }
+            }
+        }
+    }
+
+    @Composable private fun Tools() {
+        var page by remember { mutableStateOf(0) }
+        Column(Modifier.fillMaxSize().padding(16.dp)) {
+            Text("ConvertIt", style = MaterialTheme.typography.headlineMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("转换") }
+                TextButton(onClick = { page = 0 }) { Text("拼接") }
+                TextButton(onClick = { page = 1 }) { Text("语音识别") }
+            }
+            if (page == 0) MergePanel() else Text("离线语音识别：模型管理与识别界面正在接入")
+        }
+    }
+
+    @Composable private fun MergePanel() {
+        val sources = remember { mutableStateListOf<Uri>() }
+        var format by remember { mutableStateOf(AudioCore.MergeFormat.WAV) }
+        var expanded by remember { mutableStateOf(false) }
+        var name by remember { mutableStateOf("merged") }
+        var status by remember { mutableStateOf("") }
+        var task by remember { mutableStateOf<MergeTask?>(null) }
+        var destination by remember { mutableStateOf<Uri?>(null) }
+        val scope = rememberCoroutineScope()
+        DisposableEffect(Unit) { onDispose { task?.cancel() } }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { sources.addAll(it) }
+        val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { destination = it }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }, enabled = task == null) { Text("添加音频") }
+            LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(sources) { index, uri ->
+                    Row {
+                        Text(uri.lastPathSegment ?: uri.toString(), Modifier.weight(1f), maxLines = 2)
+                        TextButton(enabled = task == null && index > 0, onClick = {
+                            val item = sources.removeAt(index); sources.add(index - 1, item)
+                        }) { Text("上移") }
+                        TextButton(enabled = task == null, onClick = { sources.removeAt(index) }) { Text("删除") }
+                    }
+                }
+            }
+            OutlinedTextField(name, { name = it }, label = { Text("输出文件名") }, enabled = task == null)
+            Box {
+                OutlinedButton(onClick = { expanded = true }, enabled = task == null) { Text(format.name) }
+                DropdownMenu(expanded, { expanded = false }) {
+                    AudioCore.MergeFormat.values().forEach { f ->
+                        DropdownMenuItem(text = { Text(f.name) }, onClick = { format = f; expanded = false })
+                    }
+                }
+            }
+            OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
+            Text(status)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = task == null && sources.size >= 2 && name.isNotBlank(), onClick = {
+                    val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, destinationTree = destination))
+                    task = job
+                    scope.launch {
+                        try {
+                            val uri = withContext(Dispatchers.IO) {
+                                job.run { p -> runOnUiThread { status = p.phase.name + (p.percent?.let { " $it%" } ?: "") } }
+                            }
+                            status = "已导出：$uri"
+                        } catch (e: Exception) { status = e.message ?: "处理失败" }
+                        catch (e: UnsatisfiedLinkError) { status = "原生库尚未打包" }
+                        finally { task = null }
+                    }
+                }) { Text("开始拼接") }
+                OutlinedButton(enabled = task != null, onClick = { task?.cancel() }) { Text("取消") }
+            }
+        }
+    }
+}

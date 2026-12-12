@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# JNI callback methods are resolved by name.
+-keep class com.nasahacker.convertit.nativecore.AudioCore { *; }
+-keep class com.nasahacker.convertit.nativecore.SpeechCore { *; }
+-keepclassmembers class * implements com.nasahacker.convertit.nativecore.AudioCore$ConcatenationCallback { *; }
+-keepclassmembers class * implements com.nasahacker.convertit.nativecore.SpeechCore$Callback { *; }
