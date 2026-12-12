@@ -70,6 +70,85 @@ object SpeechModels {
         require(model.isFile && (engine != SpeechCore.Engine.SHERPA || tokens != null))
         return Installed(model, tokens)
     }
+    data class RemoteSource(val url: String, val bytes: Long, val sha256: String)
+
+    private fun downloadVerified(source: RemoteSource, target: File, active: () -> Boolean,
+        progress: (Long, Long) -> Unit) {
+        require(source.bytes > 0 && source.sha256.matches(Regex("[0-9a-fA-F]{64}")))
+        if (target.parentFile!!.usableSpace < source.bytes) throw IOException("Insufficient model storage")
+        var url = java.net.URL(source.url)
+        var redirects = 0
+        while (true) {
+            require(url.protocol == "https" && url.userInfo == null)
+            if (!active()) throw InterruptedIOException("Download cancelled")
+            val connection = url.openConnection() as javax.net.ssl.HttpsURLConnection
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 15000
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            try {
+                val code = connection.responseCode
+                if (code in listOf(301,302,303,307,308)) {
+                    if (++redirects > 5) throw IOException("Too many redirects")
+                    url = java.net.URL(url, connection.getHeaderField("Location") ?: throw IOException("Missing redirect"))
+                    continue
+                }
+                if (code != 200) throw IOException("HTTP $code")
+                val digest = MessageDigest.getInstance("SHA-256")
+                var total = 0L
+                connection.inputStream.use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            if (!active()) throw InterruptedIOException("Download cancelled")
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            if (n.toLong() > source.bytes - total) throw IOException("Model size mismatch")
+                            output.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
+                            total += n
+                            progress(total, source.bytes)
+                        }
+                        output.fd.sync()
+                    }
+                }
+                val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                if (total != source.bytes || !hash.equals(source.sha256, true)) throw IOException("Model integrity mismatch")
+                return
+            } finally { connection.disconnect() }
+        }
+    }
+
+    @Synchronized
+    fun download(context: Context, id: String, engine: SpeechCore.Engine, model: RemoteSource,
+        tokens: RemoteSource? = null, active: () -> Boolean = { true },
+        progress: (String, Long, Long) -> Unit = { _, _, _ -> }): Installed {
+        validateId(id)
+        require((engine == SpeechCore.Engine.SHERPA) == (tokens != null))
+        val root = root(context)
+        val dest = File(root, id)
+        require(!dest.exists()) { "Model already installed" }
+        val stage = File(root, ".stage-" + UUID.randomUUID())
+        if (!stage.mkdir()) throw IOException("Cannot create model staging directory")
+        try {
+            downloadVerified(model, File(stage, "model"), active) { n, total -> progress("model", n, total) }
+            tokens?.let { downloadVerified(it, File(stage, "tokens.txt"), active) { n, total -> progress("tokens", n, total) } }
+            File(stage, "engine").writeText(engine.name)
+            if (!active()) throw InterruptedIOException("Download cancelled")
+            if (!stage.renameTo(dest)) throw IOException("Cannot publish model")
+            return open(context, id, engine)
+        } finally { stage.deleteRecursively() }
+    }
+
+    /** Call only when no recognition task is using this model. */
+    @Synchronized
+    fun delete(context: Context, id: String): Boolean {
+        validateId(id)
+        val dir = File(root(context), id)
+        return dir.isDirectory && File(dir, "engine").isFile && dir.deleteRecursively()
+    }
+
     fun list(context: Context): List<String> = root(context).listFiles().orEmpty()
         .filter { it.isDirectory && !it.name.startsWith(".") && File(it, "engine").isFile }
         .map { it.name }.sorted()
