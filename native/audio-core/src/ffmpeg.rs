@@ -2896,3 +2896,53 @@ mod concatenate_lossy_tests {
         }
     }
 }
+
+
+/// Unified staged concatenation. SILK clips are decoded into private temporary WAVs;
+/// other inputs are streamed directly. Output is published only after success.
+pub struct ConcatenationEngine;
+impl ConcatenationEngine {
+    pub fn concatenate(inputs:&[&str], output:&std::path::Path, target:ConversionTarget,
+        gap_frames:u64, mut keep_going:impl FnMut()->bool)
+        ->Result<(std::path::PathBuf,u64),ConversionError>{
+        use std::io::Read;
+        let io=|e|ConversionError::Audio(WavError::Io(e));
+        let invalid=||ConversionError::Audio(WavError::InvalidArgument);
+        let cancelled=||ConversionError::Audio(WavError::Decode(DecodeError::Interrupted));
+        if inputs.len()<2{return Err(invalid());}
+        if !keep_going(){return Err(cancelled());}
+        ConversionEngine::check_target(&target,None)?;
+        let stage=OutputStage::new(output).map_err(io)?;
+        let mut prepared=Vec::with_capacity(inputs.len());
+        for (index,input) in inputs.iter().enumerate(){
+            if !keep_going(){return Err(cancelled());}
+            let mut header=Vec::new();
+            std::fs::File::open(input).map_err(io)?.take(16).read_to_end(&mut header).map_err(io)?;
+            if matches!(crate::detect(&header),crate::Codec::Silk|crate::Codec::TencentSilk){
+                #[cfg(feature="silk")]
+                {
+                    let wav=stage.0.join(format!("silk-{index}.wav"));
+                    let source=std::fs::File::open(input).map_err(io)?;
+                    let dest=std::fs::OpenOptions::new().write(true).create_new(true).open(&wav).map_err(io)?;
+                    crate::silk::decode_wav_cancelable(std::io::BufReader::new(source),std::io::BufWriter::new(dest),&mut keep_going)
+                        .map_err(|e|if e.kind()==std::io::ErrorKind::Interrupted{cancelled()}else{io(e)})?;
+                    prepared.push(wav.to_str().ok_or_else(invalid)?.to_owned());
+                }
+                #[cfg(not(feature="silk"))]
+                {let _=index;return Err(invalid());}
+            }else{prepared.push((*input).to_owned());}
+        }
+        let paths:Vec<&str>=prepared.iter().map(String::as_str).collect();
+        let temp=stage.0.join("merged-output").with_extension(output.extension().unwrap_or_default());
+        let frames=match target{
+            ConversionTarget::Wav(o)=>concatenate_wav(&paths,&temp,o.sample_rate.ok_or_else(invalid)?,
+                o.layout.ok_or_else(invalid)?,o.depth.ok_or_else(invalid)?,o.dither,o.quality,gap_frames,&mut keep_going).map_err(ConversionError::Audio),
+            ConversionTarget::Flac(o)=>concatenate_flac(&paths,&temp,o,&[],&[],gap_frames,&mut keep_going).map_err(ConversionError::Audio),
+            ConversionTarget::Mp3{rate,channels,control,quality}=>concatenate_mp3(&paths,&temp,rate,channels,control,quality,&[],&[],gap_frames,&mut keep_going).map_err(ConversionError::Mp3),
+            ConversionTarget::Lossy{options,control}=>concatenate_lossy(&paths,&temp,options,control,&[],&[],gap_frames,&mut keep_going).map_err(ConversionError::Audio),
+        }?;
+        if !keep_going(){return Err(cancelled());}
+        let actual=publish_unique_output(&temp,output).map_err(io)?;
+        Ok((actual,frames))
+    }
+}
