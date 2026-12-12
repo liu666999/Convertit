@@ -83,7 +83,8 @@ internal fun SpeechPanel() {
         if (models.isEmpty()) Text("当前引擎没有已安装模型，请先导入模型")
         else Choice("模型", models, modelId, !busy) { modelId = it }
         Choice("推理后端", backends, acceleration, !busy) { acceleration = it }
-        Text(if (backends.isEmpty()) "当前原生识别引擎不可用" else "可用后端：${backends.joinToString()}")
+        Text(if (backends.isEmpty()) "当前原生识别引擎不可用" else "检测到的后端：${backends.joinToString()}")
+        if (acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) Text("实验 QNN：模型须兼容所选执行提供程序，不会自动回退 CPU。")
         Choice("语言", SpeechCore.Language.values().toList(), language, !busy) { language = it }
         Choice("输出格式", SpeechCore.Format.values().toList(), format, !busy) { format = it }
         OutlinedTextField(threads, { threads = it }, label = { Text("推理线程（1–64）") }, enabled = !busy)

@@ -65,17 +65,20 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
             title = { Text("下载 " + engine.name + " 模型") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!sherpa) {
-                        Text("Whisper 多语言模型预设")
-                        SpeechModelCatalog.whisper.forEach { preset ->
+                    run {
+                        Text(if (sherpa) "SenseVoice 多语言模型预设" else "Whisper 多语言模型预设")
+                        (if (sherpa) SpeechModelCatalog.sherpa else SpeechModelCatalog.whisper).forEach { preset ->
                             OutlinedButton(enabled = !busy, onClick = {
                                 id = preset.id
                                 url = preset.source.url
                                 size = preset.source.bytes.toString()
                                 hash = preset.source.sha256
+                                tokenUrl = preset.tokens?.url.orEmpty()
+                                tokenSize = preset.tokens?.bytes?.toString().orEmpty()
+                                tokenHash = preset.tokens?.sha256.orEmpty()
                             }) { Text(preset.label) }
                         }
-                        Text("预设来自 whisper.cpp 上游，下载后验证字节数与 SHA-256。")
+                        Text("固定上游模型版本，下载后验证字节数与 SHA-256。")
                     }
                     OutlinedTextField(id, { id = it }, label = { Text("模型标识") }, enabled = !busy)
                     OutlinedTextField(url, { url = it }, label = { Text("HTTPS 模型地址") }, enabled = !busy)
