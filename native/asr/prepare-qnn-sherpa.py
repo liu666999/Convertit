@@ -13,7 +13,7 @@ if subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=T
 path = root / "sherpa-onnx/csrc/session.cc"
 source = path.read_text()
 anchor = "  Provider p = StringToProvider(provider_str);"
-if source.count(anchor) != 1:
+if "Convertit experimental QNN adapter" in source or source.count(anchor) != 1:
     raise SystemExit("Unexpected session implementation")
 adapter = r'''
   // Convertit experimental QNN adapter: fail closed, no silent CPU fallback.

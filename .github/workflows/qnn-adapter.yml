@@ -1,0 +1,38 @@
+name: Sherpa QNN adapter validation
+on:
+  push:
+    paths:
+      - 'native/asr/**'
+      - '.github/workflows/qnn-adapter.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned Sherpa source
+        run: |
+          git clone https://github.com/k2-fsa/sherpa-onnx.git "$RUNNER_TEMP/sherpa"
+          git -C "$RUNNER_TEMP/sherpa" checkout --detach 5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f
+          python3 native/asr/prepare-qnn-sherpa.py "$RUNNER_TEMP/sherpa"
+          git -C "$RUNNER_TEMP/sherpa" diff --check
+          git -C "$RUNNER_TEMP/sherpa" diff --stat
+      - name: Check strict adapter contract
+        run: |
+          python3 - "$RUNNER_TEMP/sherpa" <<'PY'
+          import pathlib, sys
+          source=(pathlib.Path(sys.argv[1])/"sherpa-onnx/csrc/session.cc").read_text()
+          for required in ['"qnn-htp"', '"qnn-gpu"', '"QNNExecutionProvider"', '"libQnnHtp.so"', '"libQnnGpu.so"', 'throw std::runtime_error', 'AddConfigEntry("session.disable_cpu_ep_fallback", "1")', 'AppendExecutionProvider("QNN", qnn_options)']:
+              assert required in source, required
+          assert source.index('if (provider_str == "qnn-htp"') < source.index("Provider p = StringToProvider(provider_str)")
+          print("Source adapter contract passed; no runtime inference tested")
+          PY
+      - name: Reject repeated patch application
+        run: |
+          if python3 native/asr/prepare-qnn-sherpa.py "$RUNNER_TEMP/sherpa"; then
+            echo "Repeated patch unexpectedly accepted"
+            exit 1
+          fi
