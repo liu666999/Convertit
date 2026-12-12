@@ -1056,3 +1056,48 @@ mod rate_control_tests{
         assert!(rate_control_params(LossyOptions{format:OutputFormat::Opus,..o},RateControl::QualityVbr(3)).is_err());
     }
 }
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum MetadataScope { Container, AudioStream }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct MetadataTag { pub key:String, pub value:String, pub scope:MetadataScope }
+extern "C" {
+    fn convertit_read_metadata(path:*const c_char,
+        sink:extern "C" fn(*mut c_void,*const c_char,*const c_char,i32)->i32,
+        opaque:*mut c_void)->i32;
+}
+struct MetadataCollector { tags:Vec<MetadataTag>, bytes:usize }
+extern "C" fn collect_metadata(opaque:*mut c_void,key:*const c_char,value:*const c_char,scope:i32)->i32 {
+    if opaque.is_null() || key.is_null() || value.is_null(){return 1;}
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let c=unsafe{&mut *(opaque as *mut MetadataCollector)};
+        let k=unsafe{std::ffi::CStr::from_ptr(key)}.to_bytes();
+        let v=unsafe{std::ffi::CStr::from_ptr(value)}.to_bytes();
+        let Some(total)=c.bytes.checked_add(k.len()).and_then(|n|n.checked_add(v.len())) else{return 1;};
+        if total>4*1024*1024 || c.tags.len()>=4096{return 1;}
+        let scope=match scope{0=>MetadataScope::Container,1=>MetadataScope::AudioStream,_=>return 1};
+        c.tags.push(MetadataTag{key:String::from_utf8_lossy(k).into_owned(),value:String::from_utf8_lossy(v).into_owned(),scope});
+        c.bytes=total;
+        0
+    }));
+    result.unwrap_or(1)
+}
+pub fn read_metadata(path:&str)->Result<Vec<MetadataTag>,DecodeError>{
+    let path=CString::new(path).map_err(|_|DecodeError::InvalidArgument)?;
+    let mut collector=MetadataCollector{tags:Vec::new(),bytes:0};
+    let ret=unsafe{convertit_read_metadata(path.as_ptr(),collect_metadata,(&mut collector as *mut MetadataCollector).cast())};
+    if ret<0{Err(DecodeError::Native(ret))}else{Ok(collector.tags)}
+}
+#[cfg(test)]
+mod metadata_tests{
+    use super::*;
+    #[test]
+    fn collects_unicode_tags(){
+        let mut c=MetadataCollector{tags:Vec::new(),bytes:0};
+        let k=CString::new("title").unwrap();
+        let v=CString::new("测试歌曲").unwrap();
+        assert_eq!(collect_metadata((&mut c as *mut MetadataCollector).cast(),k.as_ptr(),v.as_ptr(),0),0);
+        assert_eq!(c.tags[0].value,"测试歌曲");
+        assert_eq!(c.tags[0].scope,MetadataScope::Container);
+    }
+}
