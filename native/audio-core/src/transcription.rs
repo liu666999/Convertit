@@ -195,3 +195,82 @@ pub extern "system" fn Java_com_convertit_asr_NativeSmoke_transcribe(
 pub mod models;
 
 pub mod acceleration;
+
+#[cfg(feature="ffmpeg")]
+pub fn recognize_file(input:&str, recognizer:&mut dyn Recognizer, language:Language,
+    threads:u32, mut keep_going:impl FnMut()->bool, mut progress:impl FnMut(u64))
+    ->Result<Vec<Segment>,RecognitionError>{
+    if !(1..=64).contains(&threads){return Err(RecognitionError::InvalidArgument);}
+    let active=std::cell::RefCell::new(&mut keep_going);
+    let mut segments:Vec<Segment>=Vec::new();
+    let mut failure=None;
+    let decoded=stream_speech_pcm(input,480000,|offset,pcm|{
+        let start=offset/16;
+        let end=offset.saturating_add(pcm.len() as u64)/16;
+        let result=recognizer.recognize_chunk(pcm,start,language,threads,&mut ||(active.borrow_mut())());
+        match result{
+            Ok(items)=>{
+                for mut item in items{
+                    item.start_ms=item.start_ms.max(start).max(segments.last().map_or(0,|s|s.end_ms));
+                    item.end_ms=item.end_ms.min(end);
+                    if item.end_ms>item.start_ms && !item.text.trim().is_empty(){segments.push(item);}
+                }
+                progress(end);true
+            }
+            Err(e)=>{failure=Some(e);false}
+        }
+    },||(active.borrow_mut())());
+    if let Some(e)=failure{return Err(e);}
+    if !(active.borrow_mut())(){return Err(RecognitionError::Cancelled);}
+    decoded.map_err(|e|RecognitionError::Backend(format!("{e:?}")))?;
+    Ok(segments)
+}
+
+#[cfg(feature="sherpa")]
+impl Recognizer for sherpa::Context{
+    fn kind(&self)->EngineKind{EngineKind::SherpaOnnx}
+    // SenseVoice text-only output: timestamps describe the chunk, not individual words.
+    fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,_language:Language,
+        _threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
+        let text=self.recognize_text(pcm,keep_going)?;
+        if text.trim().is_empty(){return Ok(Vec::new());}
+        Ok(vec![Segment{start_ms:offset_ms,end_ms:offset_ms.saturating_add(pcm.len() as u64/16),text}])
+    }
+}
+
+#[cfg(all(target_os="android",feature="ffmpeg",any(feature="whisper",feature="sherpa")))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
+    mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
+    model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,
+    callback:jni::objects::JObject
+)->jni::sys::jstring{
+    use jni::objects::JValue;
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let input:String=env.get_string(&input).map_err(|e|e.to_string())?.into();
+        let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
+        let tokens:String=env.get_string(&tokens).map_err(|e|e.to_string())?.into();
+        let language=match language{0=>Language::Auto,1=>Language::Chinese,2=>Language::English,_=>return Err("Invalid language".into())};
+        let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
+        if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
+        let mut backend:Box<dyn Recognizer>=match engine{
+            #[cfg(feature="whisper")]
+            0=>Box::new(whisper::Context::open(&model).map_err(|e|format!("{e:?}"))?),
+            #[cfg(feature="sherpa")]
+            1=>Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?),
+            _=>return Err("Backend unavailable".into()),
+        };
+        let shared=std::cell::RefCell::new(&mut env);
+        let segments=recognize_file(&input,backend.as_mut(),language,threads as u32,
+            ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
+            |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
+        ).map_err(|e|format!("{e:?}"))?;
+        render(&segments,format).map_err(|e|format!("{e:?}"))
+    }));
+    if env.exception_check().unwrap_or(true){return std::ptr::null_mut();}
+    match result{
+        Ok(Ok(value))=>env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        other=>{let msg=match other{Ok(Err(e))=>e,_=>"Native ASR panic".into()};let _=env.throw_new("java/lang/IllegalStateException",msg);std::ptr::null_mut()}
+    }
+}
