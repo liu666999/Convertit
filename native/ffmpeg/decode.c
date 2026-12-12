@@ -4,6 +4,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/mem.h>
+#include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 
 typedef int (*pcm_sink)(void *, const int16_t *, int, int);
@@ -26,9 +27,10 @@ static int emit(SwrContext *swr, AVFrame *frame, int channels, enum AVSampleForm
     return n;
 }
 
-static int decode(const char *path, int rate, int channels, enum AVSampleFormat format, Sink sink, uint64_t mask) {
+static int decode(const char *path, int rate, int channels, enum AVSampleFormat format, Sink sink, uint64_t mask, int quality) {
     if (!path || (!sink.s16 && !sink.f64) || rate < 8000 || rate > (format == AV_SAMPLE_FMT_DBL ? 768000 : 192000) || channels < 1 || channels > (format == AV_SAMPLE_FMT_DBL ? 8 : 2))
         return AVERROR(EINVAL);
+    if (quality < 0 || quality > 3) return AVERROR(EINVAL);
     AVFormatContext *fmt = NULL;
     AVCodecContext *dec = NULL;
     AVPacket *pkt = NULL;
@@ -63,7 +65,11 @@ static int decode(const char *path, int rate, int channels, enum AVSampleFormat 
             if (!swr) {
                 ret = swr_alloc_set_opts2(&swr, &layout, format, rate,
                     &frame->ch_layout, frame->format, frame->sample_rate, 0, NULL);
-                if (ret < 0 || (ret = swr_init(swr)) < 0) goto done;
+                if (ret < 0) goto done;
+                static const int filter_sizes[] = {16,32,64,128};
+                ret = av_opt_set_int(swr, "filter_size", filter_sizes[quality], 0);
+                if (ret < 0) goto done;
+                if ((ret = swr_init(swr)) < 0) goto done;
             }
             ret = emit(swr, frame, channels, format, sink);
             av_frame_unref(frame);
@@ -85,13 +91,18 @@ done:
 }
 
 int convertit_decode_pcm(const char *path, int rate, int channels, pcm_sink sink, void *opaque) {
-    return decode(path, rate, channels, AV_SAMPLE_FMT_S16, (Sink){.s16=sink,.opaque=opaque}, 0);
+    return decode(path, rate, channels, AV_SAMPLE_FMT_S16, (Sink){.s16=sink,.opaque=opaque}, 0, 1);
 }
 int convertit_decode_f64(const char *path, int rate, int channels, double_sink sink, void *opaque) {
-    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, 0);
+    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, 0, 1);
 }
 
 int convertit_decode_f64_layout(const char *path, int rate, int channels, uint64_t mask, double_sink sink, void *opaque) {
     if (!mask || (mask & ~UINT64_C(0x3ffff))) return AVERROR(EINVAL);
-    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, mask);
+    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, mask, 1);
+}
+
+int convertit_decode_f64_quality(const char *path, int rate, int channels, uint64_t mask, int quality, double_sink sink, void *opaque) {
+    if (!mask || (mask & ~UINT64_C(0x3ffff))) return AVERROR(EINVAL);
+    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, mask, quality);
 }
