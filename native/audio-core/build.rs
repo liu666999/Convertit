@@ -7,7 +7,8 @@ fn main() {
         let prefix = PathBuf::from(env::var_os("FFMPEG_PREFIX").expect("Set FFMPEG_PREFIX to target-specific installed libraries"));
         println!("cargo:rerun-if-changed=../ffmpeg/probe.c");
         println!("cargo:rerun-if-changed=../ffmpeg/decode.c");
-        cc::Build::new().include(prefix.join("include")).file("../ffmpeg/probe.c").file("../ffmpeg/decode.c").compile("convertit_ffmpeg_probe");
+        println!("cargo:rerun-if-changed=../ffmpeg/encode.c");
+        cc::Build::new().include(prefix.join("include")).file("../ffmpeg/probe.c").file("../ffmpeg/decode.c").file("../ffmpeg/encode.c").compile("convertit_ffmpeg_probe");
         println!("cargo:rustc-link-search=native={}", prefix.join("lib").display());
         for lib in ["avformat", "avcodec", "swresample", "avutil", "mp3lame"] {
             println!("cargo:rustc-link-lib=static={lib}");
