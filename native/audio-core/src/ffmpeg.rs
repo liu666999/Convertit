@@ -132,6 +132,7 @@ mod mp3 {
     #[derive(Debug)]
     pub enum Mp3Error {
         InvalidArgument,
+        Metadata(&'static str),
         Encoder(i32),
         Decode(DecodeError),
         Io(std::io::Error),
@@ -143,7 +144,13 @@ mod mp3 {
         encode_mp3_mode(input,output,rate,channels,Mp3RateControl::Cbr(bitrate),ResampleQuality::Standard,keep_going)
     }
     pub fn encode_mp3_mode(input: &str, output: &Path, rate: u32, channels: u32,
-        control: Mp3RateControl, quality: ResampleQuality, mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        control: Mp3RateControl, quality: ResampleQuality, keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        encode_mp3_tagged(input,output,rate,channels,control,quality,&[],&[],keep_going)
+    }
+    pub fn encode_mp3_tagged(input: &str, output: &Path, rate: u32, channels: u32,
+        control: Mp3RateControl, quality: ResampleQuality, tags: &[MetadataTag], covers: &[CoverArt],
+        mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        let id3 = id3v24::build(tags,covers).map_err(Mp3Error::Metadata)?;
         let allowed: &[u32] = match rate {
             32000 | 44100 | 48000 => &[32,40,48,56,64,80,96,112,128,160,192,224,256,320],
             8000 | 11025 | 12000 | 16000 | 22050 | 24000 => &[8,16,24,32,40,48,56,64,80,96,112,128,144,160],
@@ -176,6 +183,8 @@ mod mp3 {
         let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(Mp3Error::Io)?;
         let result = (|| {
             let mut writer = BufWriter::new(file);
+            writer.write_all(&id3).map_err(Mp3Error::Io)?;
+            let audio_offset = writer.stream_position().map_err(Mp3Error::Io)?;
             let mut buffer = vec![0u8; 16384];
             let mut failure = None;
             let mut frames_written = 0u64;
@@ -210,10 +219,10 @@ mod mp3 {
             writer.write_all(&buffer[..n as usize]).map_err(Mp3Error::Io)?;
             writer.flush().map_err(Mp3Error::Io)?;
             let tag_len = unsafe { lame_get_lametag_frame(g, buffer.as_mut_ptr(), buffer.len()) };
-            if tag_len == 0 || tag_len > buffer.len() || tag_len as u64 > writer.stream_position().map_err(Mp3Error::Io)? {
+            if tag_len == 0 || tag_len > buffer.len() || tag_len as u64 > writer.stream_position().map_err(Mp3Error::Io)?.saturating_sub(audio_offset) {
                 return Err(Mp3Error::Encoder(-1));
             }
-            writer.seek(SeekFrom::Start(0)).map_err(Mp3Error::Io)?;
+            writer.seek(SeekFrom::Start(audio_offset)).map_err(Mp3Error::Io)?;
             writer.write_all(&buffer[..tag_len]).map_err(Mp3Error::Io)?;
             writer.flush().map_err(Mp3Error::Io)
         })();
@@ -221,7 +230,7 @@ mod mp3 {
         result
     }
 }
-pub use mp3::{encode_mp3, encode_mp3_mode, Mp3RateControl, Mp3Error};
+pub use mp3::{encode_mp3, encode_mp3_mode, encode_mp3_tagged, Mp3RateControl, Mp3Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat { Mp3, Wav, Flac, Aac, M4a, Ogg, Opus }
@@ -1215,4 +1224,11 @@ pub mod id3v24 {
             assert_eq!(&bytes[21..],"测试".as_bytes());
         }
     }
+}
+
+pub fn encode_mp3_preserving_metadata(input:&str,output:&std::path::Path,rate:u32,channels:u32,
+    control:Mp3RateControl,quality:ResampleQuality,keep_going:impl FnMut()->bool)->Result<(),Mp3Error>{
+    let tags=read_metadata(input).map_err(Mp3Error::Decode)?;
+    let covers=read_covers(input).map_err(Mp3Error::Decode)?;
+    encode_mp3_tagged(input,output,rate,channels,control,quality,&tags,&covers,keep_going)
 }
