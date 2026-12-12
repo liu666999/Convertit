@@ -49,3 +49,26 @@ impl Context{
         Ok(state.segments)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_model_is_rejected(){
+        assert!(matches!(Context::open(""),Err(Error::ModelLoad)));
+    }
+    #[test]
+    #[ignore = "requires explicitly supplied model and speech fixture"]
+    fn real_model_transcribes_fixture(){
+        let model=std::env::var("WHISPER_TEST_MODEL").unwrap();
+        let pcm=std::fs::read(std::env::var("WHISPER_TEST_PCM").unwrap()).unwrap();
+        assert_eq!(pcm.len()%2,0);
+        let samples:Vec<f32>=pcm.chunks_exact(2).map(|x|i16::from_le_bytes([x[0],x[1]]) as f32/32768.0).collect();
+        let mut context=Context::open(&model).unwrap();
+        let segments=context.recognize(&samples,0,"en",2,||true).unwrap();
+        let text=segments.iter().map(|s|s.text.as_str()).collect::<Vec<_>>().join(" ").to_lowercase();
+        assert!(text.contains("country"),"unexpected transcription: {text}");
+        assert!(segments.iter().all(|s|s.end_ms>s.start_ms));
+        assert_eq!(context.recognize(&samples,0,"en",2,||false),Err(Error::Cancelled));
+    }
+}

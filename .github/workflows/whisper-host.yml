@@ -1,0 +1,39 @@
+name: Whisper Host
+on:
+  push:
+    paths:
+      - 'native/audio-core/**'
+      - '.github/workflows/whisper-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned whisper.cpp
+        run: |
+          git clone https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
+          git -C "$RUNNER_TEMP/whisper" checkout --detach a8d002cfd879315632a579e73f0148d06959de36
+          cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/whisper-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/whisper-prefix" -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF
+          cmake --build "$RUNNER_TEMP/whisper-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/whisper-build"
+          echo "WHISPER_PREFIX=$RUNNER_TEMP/whisper-prefix" >> "$GITHUB_ENV"
+      - name: Rust bridge tests
+        working-directory: native/audio-core
+        run: cargo test --features whisper
+      - name: Prepare real speech fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -nostdin -i "$RUNNER_TEMP/whisper/samples/jfk.wav" -ac 1 -ar 16000 -f s16le "$RUNNER_TEMP/jfk.pcm"
+          echo "WHISPER_TEST_PCM=$RUNNER_TEMP/jfk.pcm" >> "$GITHUB_ENV"
+      - name: Download test model
+        run: |
+          bash "$RUNNER_TEMP/whisper/models/download-ggml-model.sh" tiny.en "$RUNNER_TEMP"
+          echo "WHISPER_TEST_MODEL=$RUNNER_TEMP/ggml-tiny.en.bin" >> "$GITHUB_ENV"
+      - name: Real CPU inference
+        working-directory: native/audio-core
+        run: cargo test --features whisper real_model_transcribes_fixture -- --ignored --nocapture
