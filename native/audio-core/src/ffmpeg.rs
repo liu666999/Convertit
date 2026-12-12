@@ -1795,3 +1795,66 @@ mod task_tests{
         assert!(a.is_cancelled());
     }
 }
+
+pub struct ConversionTaskManager {
+    tasks:std::sync::Mutex<std::collections::HashMap<u64,ConversionTask>>,
+    max_parallel:usize,
+    active:std::sync::Mutex<usize>,
+}
+impl ConversionTaskManager {
+    pub fn new(max_parallel:usize)->Self{
+        Self{tasks:Default::default(),max_parallel:max_parallel.clamp(1,16),active:Default::default()}
+    }
+    pub fn register(&self)->ConversionTask{
+        let task=ConversionTask::new();
+        self.tasks.lock().unwrap_or_else(|e|e.into_inner()).insert(task.id(),task.clone());
+        task
+    }
+    pub fn get(&self,id:u64)->Option<ConversionTask>{
+        self.tasks.lock().unwrap_or_else(|e|e.into_inner()).get(&id).cloned()
+    }
+    pub fn cancel(&self,id:u64)->bool{
+        if let Some(t)=self.get(id){t.cancel();true}else{false}
+    }
+    pub fn cancel_all(&self){
+        for t in self.tasks.lock().unwrap_or_else(|e|e.into_inner()).values(){t.cancel();}
+    }
+    pub fn snapshots(&self)->Vec<(u64,ConversionProgress)>{
+        let mut out:Vec<_>=self.tasks.lock().unwrap_or_else(|e|e.into_inner()).values().map(|t|(t.id(),t.progress())).collect();
+        out.sort_by_key(|v|v.0);out
+    }
+    pub fn remove_finished(&self,id:u64)->bool{
+        let mut tasks=self.tasks.lock().unwrap_or_else(|e|e.into_inner());
+        if tasks.get(&id).is_some_and(|t|matches!(t.progress().phase,ProgressPhase::Completed|ProgressPhase::Failed|ProgressPhase::Cancelled)){
+            tasks.remove(&id);true
+        }else{false}
+    }
+    pub fn try_run(&self,id:u64,input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        notify:impl FnMut(ConversionProgress))->Result<(),ManagedTaskError>{
+        let task=self.get(id).ok_or(ManagedTaskError::UnknownTask)?;
+        {
+            let mut active=self.active.lock().unwrap_or_else(|e|e.into_inner());
+            if *active>=self.max_parallel{return Err(ManagedTaskError::Busy);}
+            *active+=1;
+        }
+        struct Permit<'a>(&'a std::sync::Mutex<usize>);
+        impl Drop for Permit<'_>{fn drop(&mut self){*self.0.lock().unwrap_or_else(|e|e.into_inner())-=1;}}
+        let _permit=Permit(&self.active);
+        task.run(input,output,target,policy,notify).map_err(ManagedTaskError::Conversion)
+    }
+}
+pub enum ManagedTaskError { UnknownTask, Busy, Conversion(ConversionError) }
+#[cfg(test)]
+mod manager_tests{
+    use super::*;
+    #[test]
+    fn registration_and_cancel_all(){
+        let m=ConversionTaskManager::new(2);
+        let a=m.register();let b=m.register();
+        assert_eq!(m.snapshots().len(),2);
+        assert!(!m.remove_finished(a.id()));
+        m.cancel_all();
+        assert!(a.is_cancelled()&&b.is_cancelled());
+        assert!(!m.cancel(0));
+    }
+}
