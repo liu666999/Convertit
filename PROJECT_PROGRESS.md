@@ -95,3 +95,6 @@ The unified workflow now runs once on changes to its own definition on the integ
 
 ## Verification checkpoint: de89e25
 Host audio, Android CI, Sherpa host, Whisper host, ARM64 ASR and native FFmpeg workflows passed. Unified native linking and staging verification passed; Android compile/JVM tests passed separately. APK assembly failed because Maven Central returned HTTP 429 for Gradle/Kotlin dependencies, not a diagnosed source error. Split unified verification into native artifact and APK jobs so a failed packaging job can be retried independently; save verified native dependency caches immediately; retry transient network errors only. Final APK and device tests remain pending.
+
+## QNN baseline and isolated upgrade
+Commit de48b2d: all 8 workflows passed; unified QNN APK artifact 16610728866 (run 48960625344). This is build validation, not device inference verification. New branch feature/qnn-2.52-upgrade uses the reference ORT 1.29.0 / QNN 2.52.0 pair and independent DSP/cache versions. Original integration branch unchanged. Preserve Whisper and SenseVoice and all existing audio functionality. Upgrade build and on-device tests pending.

@@ -12,8 +12,8 @@ for name in ("lib", "include", "assets"):
     (root / name).mkdir(parents=True, exist_ok=True)
 base = "https://repo.maven.apache.org/maven2/"
 coords = [
-    ("com/microsoft/onnxruntime/onnxruntime-android-qnn/1.23.2/onnxruntime-android-qnn-1.23.2.aar", "ort"),
-    ("com/qualcomm/qti/qnn-runtime/2.37.1/qnn-runtime-2.37.1.aar", "qnn"),
+    ("com/microsoft/onnxruntime/onnxruntime-android-qnn/1.29.0/onnxruntime-android-qnn-1.29.0.aar", "ort"),
+    ("com/qualcomm/qti/qnn-runtime/2.52.0/qnn-runtime-2.52.0.aar", "qnn"),
 ]
 def save(path, data):
     if path.exists() and path.read_bytes() != data:

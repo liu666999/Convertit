@@ -1,7 +1,7 @@
 name: Unified ARM64 application
 on:
   push:
-    branches: ['feature/silk-rust-integration']
+    branches: ['feature/silk-rust-integration', 'feature/qnn-2.52-upgrade']
     paths:
       - '.github/workflows/unified-arm64.yml'
       - 'native/audio-core/**'
@@ -131,7 +131,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sherpa-qnn-prefix
-          key: sherpa-qnn-arm64-ndk29-5ce3d6d-ort1.23.2-qnn2.37.1-${{ hashFiles('native/asr/build-qnn-android.sh', 'native/asr/prepare-qnn-sherpa.py', 'native/asr/prepare-qnn-runtime.py') }}
+          key: sherpa-qnn-arm64-ndk29-5ce3d6d-ort1.29.0-qnn2.52.0-${{ hashFiles('native/asr/build-qnn-android.sh', 'native/asr/prepare-qnn-sherpa.py', 'native/asr/prepare-qnn-runtime.py') }}
       - name: Fetch official QNN AARs and build patched Sherpa
         if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
         run: |
@@ -251,6 +251,6 @@ jobs:
           python3 native/asr/verify-package.py "$apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ENABLE_QNN == 'true' && 'convertit-unified-arm64-qnn-debug' || 'convertit-unified-arm64-debug' }}
+          name: ${{ env.ENABLE_QNN == 'true' && 'convertit-unified-arm64-qnn252-debug' || 'convertit-unified-arm64-debug' }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

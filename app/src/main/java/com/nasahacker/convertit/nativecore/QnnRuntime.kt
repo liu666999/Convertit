@@ -12,7 +12,7 @@ object QnnRuntime {
         val assets = context.assets
         val names = assets.list("qnn").orEmpty().filter { it.matches(Regex("libQnn[A-Za-z0-9_]*Skel\\.so")) }
         if (names.isEmpty()) { prepared = true; return }
-        val directory = File(context.filesDir,"qnn-dsp-2.37.1")
+        val directory = File(context.filesDir,"qnn-dsp-2.52.0")
         check(directory.isDirectory || directory.mkdirs())
         for (name in names) {
             val atomic = AtomicFile(File(directory,name))
