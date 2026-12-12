@@ -7,25 +7,27 @@
 #include <libswresample/swresample.h>
 
 typedef int (*pcm_sink)(void *, const int16_t *, int, int);
+typedef int (*double_sink)(void *, const double *, int, int);
+typedef struct { pcm_sink s16; double_sink f64; void *opaque; } Sink;
 
-static int emit(SwrContext *swr, AVFrame *frame, int channels, pcm_sink sink, void *opaque) {
+static int emit(SwrContext *swr, AVFrame *frame, int channels, enum AVSampleFormat format, Sink sink) {
     int capacity = swr_get_out_samples(swr, frame ? frame->nb_samples : 0);
     if (capacity < 0) return capacity;
     if (!capacity) return 0;
     if (capacity > 1048576) return AVERROR(EINVAL);
-    int16_t *pcm = av_malloc_array((size_t)capacity * channels, sizeof(*pcm));
+    void *pcm = av_malloc_array((size_t)capacity * channels, av_get_bytes_per_sample(format));
     if (!pcm) return AVERROR(ENOMEM);
     uint8_t *out = (uint8_t *)pcm;
     int n = swr_convert(swr, &out, capacity,
         frame ? (const uint8_t **)frame->extended_data : NULL,
         frame ? frame->nb_samples : 0);
-    if (n > 0 && sink(opaque, pcm, n, channels)) n = AVERROR_EXIT;
+    if (n > 0 && (sink.f64 ? sink.f64(sink.opaque, pcm, n, channels) : sink.s16(sink.opaque, pcm, n, channels))) n = AVERROR_EXIT;
     av_free(pcm);
     return n;
 }
 
 int convertit_decode_pcm(const char *path, int rate, int channels, pcm_sink sink, void *opaque) {
-    if (!path || !sink || rate < 8000 || rate > 192000 || channels < 1 || channels > 2)
+    if (!path || (!sink.s16 && !sink.f64) || rate < 8000 || rate > (format == AV_SAMPLE_FMT_DBL ? 768000 : 192000) || channels < 1 || channels > 2)
         return AVERROR(EINVAL);
     AVFormatContext *fmt = NULL;
     AVCodecContext *dec = NULL;
@@ -57,18 +59,18 @@ int convertit_decode_pcm(const char *path, int rate, int channels, pcm_sink sink
         if (ret < 0) goto done;
         while ((ret = avcodec_receive_frame(dec, frame)) >= 0) {
             if (!swr) {
-                ret = swr_alloc_set_opts2(&swr, &layout, AV_SAMPLE_FMT_S16, rate,
+                ret = swr_alloc_set_opts2(&swr, &layout, format, rate,
                     &frame->ch_layout, frame->format, frame->sample_rate, 0, NULL);
                 if (ret < 0 || (ret = swr_init(swr)) < 0) goto done;
             }
-            ret = emit(swr, frame, channels, sink, opaque);
+            ret = emit(swr, frame, channels, format, sink);
             av_frame_unref(frame);
             if (ret < 0) goto done;
         }
         if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF) goto done;
     }
     if (swr) {
-        do { ret = emit(swr, NULL, channels, sink, opaque); } while (ret > 0);
+        do { ret = emit(swr, NULL, channels, format, sink); } while (ret > 0);
     } else ret = AVERROR_INVALIDDATA;
 done:
     swr_free(&swr);
@@ -78,4 +80,11 @@ done:
     avcodec_free_context(&dec);
     avformat_close_input(&fmt);
     return ret;
+}
+
+int convertit_decode_pcm(const char *path, int rate, int channels, pcm_sink sink, void *opaque) {
+    return decode(path, rate, channels, AV_SAMPLE_FMT_S16, (Sink){.s16=sink,.opaque=opaque});
+}
+int convertit_decode_f64(const char *path, int rate, int channels, double_sink sink, void *opaque) {
+    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque});
 }
