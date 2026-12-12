@@ -846,7 +846,12 @@ fn flac_quantize(x: f64, bits: u16) -> i32 {
     (q << (32-bits)) as i32
 }
 pub fn encode_precision_flac(input: &str, output: &std::path::Path,
-    options: FlacOptions, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    options: FlacOptions, keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    encode_flac_tagged(input,output,options,&[],keep_going)
+}
+pub fn encode_flac_tagged(input:&str,output:&std::path::Path,options:FlacOptions,tags:&[MetadataTag],
+    mut keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let native_tags=NativeTags::new(tags)?;
     let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
     let rate = options.sample_rate.unwrap_or(source.audio.sample_rate);
     let layout = options.layout.or_else(|| ChannelLayout::preserve(&source)).ok_or(WavError::InvalidArgument)?;
@@ -864,8 +869,8 @@ pub fn encode_precision_flac(input: &str, output: &std::path::Path,
     drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
     let result = (|| {
         let mut ptr = std::ptr::null_mut();
-        let status = unsafe { convertit_flac_open(&mut ptr,path.as_ptr(),rate as i32,channels as i32,
-            depth.bits() as i32,u64::from(layout.mask),options.compression as i32) };
+        let status = unsafe { convertit_flac_open_tagged(&mut ptr,path.as_ptr(),rate as i32,channels as i32,
+            depth.bits() as i32,u64::from(layout.mask),options.compression as i32,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32) };
         if status < 0 { return Err(WavError::Decode(DecodeError::Native(status))); }
         if ptr.is_null() { return Err(WavError::InvalidArgument); }
         let encoder = FlacEncoder(ptr);
@@ -975,7 +980,13 @@ pub fn encode_lossy(input: &str, output: &std::path::Path, options: LossyOptions
     encode_lossy_mode(input,output,options,RateControl::TargetBitrate(options.bitrate_kbps),keep_going)
 }
 pub fn encode_lossy_mode(input: &str, output: &std::path::Path, options: LossyOptions,
-    control: RateControl, mut keep_going: impl FnMut()->bool) -> Result<(),WavError> {
+    control: RateControl, keep_going: impl FnMut()->bool) -> Result<(),WavError> {
+    encode_lossy_tagged(input,output,options,control,&[],keep_going)
+}
+pub fn encode_lossy_tagged(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,tags:&[MetadataTag],
+    mut keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    if options.format==OutputFormat::Aac && !tags.is_empty(){return Err(WavError::InvalidArgument);}
+    let native_tags=NativeTags::new(tags)?;
     let (format,bitrate,mode,quality)=rate_control_params(options,control).map_err(WavError::Decode)?;
     probe_lossy_mode(options,control).map_err(WavError::Decode)?;
     let layout=ChannelLayout::standard(options.channels).ok_or(WavError::InvalidArgument)?;
@@ -986,7 +997,7 @@ pub fn encode_lossy_mode(input: &str, output: &std::path::Path, options: LossyOp
     drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
     let result=(|| {
         let mut ptr=std::ptr::null_mut();
-        let ret=unsafe {convertit_lossy_open_mode(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate,mode,quality)};
+        let ret=unsafe {convertit_lossy_open_tagged(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate,mode,quality,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32)};
         if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
         if ptr.is_null(){return Err(WavError::InvalidArgument);}
         let encoder=FlacEncoder(ptr);
@@ -1231,4 +1242,49 @@ pub fn encode_mp3_preserving_metadata(input:&str,output:&std::path::Path,rate:u3
     let tags=read_metadata(input).map_err(Mp3Error::Decode)?;
     let covers=read_covers(input).map_err(Mp3Error::Decode)?;
     encode_mp3_tagged(input,output,rate,channels,control,quality,&tags,&covers,keep_going)
+}
+
+extern "C" {
+    fn convertit_flac_open_tagged(out:*mut *mut c_void,path:*const c_char,rate:i32,channels:i32,bits:i32,mask:u64,compression:i32,keys:*const *const c_char,values:*const *const c_char,count:i32)->i32;
+    fn convertit_lossy_open_tagged(out:*mut *mut c_void,path:*const c_char,format:i32,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32,keys:*const *const c_char,values:*const *const c_char,count:i32)->i32;
+}
+struct NativeTags {
+    _storage:Vec<(CString,CString)>,
+    keys:Vec<*const c_char>,
+    values:Vec<*const c_char>,
+}
+impl NativeTags {
+    fn new(tags:&[MetadataTag])->Result<Self,WavError>{
+        if tags.len()>4096{return Err(WavError::InvalidArgument);}
+        let mut storage=Vec::with_capacity(tags.len());
+        let mut bytes=0usize;
+        for tag in tags {
+            bytes=bytes.checked_add(tag.key.len()).and_then(|n|n.checked_add(tag.value.len())).ok_or(WavError::InvalidArgument)?;
+            if bytes>4*1024*1024||tag.key.is_empty(){return Err(WavError::InvalidArgument);}
+            storage.push((CString::new(tag.key.as_str()).map_err(|_|WavError::InvalidArgument)?,CString::new(tag.value.as_str()).map_err(|_|WavError::InvalidArgument)?));
+        }
+        let keys=storage.iter().map(|(k,_)|k.as_ptr()).collect();
+        let values=storage.iter().map(|(_,v)|v.as_ptr()).collect();
+        Ok(Self{_storage:storage,keys,values})
+    }
+}
+pub fn encode_flac_preserving_tags(input:&str,output:&std::path::Path,options:FlacOptions,keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let tags=read_metadata(input).map_err(WavError::Decode)?;
+    encode_flac_tagged(input,output,options,&tags,keep_going)
+}
+pub fn encode_lossy_preserving_tags(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let tags=read_metadata(input).map_err(WavError::Decode)?;
+    encode_lossy_tagged(input,output,options,control,&tags,keep_going)
+}
+#[cfg(test)]
+mod native_tag_tests {
+    use super::*;
+    #[test]
+    fn validates_strings_and_lifetime(){
+        let mut t=MetadataTag{key:"title".into(),value:"中文".into(),scope:MetadataScope::Container};
+        let n=NativeTags::new(&[t.clone()]).unwrap();
+        assert_eq!(unsafe{std::ffi::CStr::from_ptr(n.values[0])}.to_str().unwrap(),"中文");
+        t.key="bad\0key".into();
+        assert!(NativeTags::new(&[t]).is_err());
+    }
 }
