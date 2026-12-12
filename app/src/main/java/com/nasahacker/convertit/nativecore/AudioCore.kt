@@ -24,6 +24,30 @@ object AudioCore {
         catch (_: UnsatisfiedLinkError) { -5 }
     }
 
+    interface ConcatenationCallback {
+        fun keepGoing(): Boolean
+        fun onProgress(percent: Int)
+    }
+
+    @JvmStatic private external fun concatenateWavNative(
+        inputs: Array<String>, output: String, rate: Int, channels: Int,
+        depth: Int, gapMs: Int, callback: ConcatenationCallback
+    ): String
+
+    /** Blocking operation: invoke on a worker thread. Returns the actual unique output path. */
+    fun concatenateWav(
+        inputs: List<java.io.File>, output: java.io.File, rate: Int = 48000,
+        channels: Int = 2, depth: Int = 24, gapMs: Int = 0,
+        callback: ConcatenationCallback
+    ): java.io.File {
+        check(loaded) { "Native audio core unavailable" }
+        require(inputs.size in 2..1000)
+        require(rate in 8000..768000 && channels in 1..8 && gapMs in 0..60000)
+        require(depth in setOf(16, 24, 32, 132, 164))
+        return java.io.File(concatenateWavNative(inputs.map { it.absolutePath }.toTypedArray(),
+            output.absolutePath, rate, channels, depth, gapMs, callback))
+    }
+
     fun detect(input: InputStream): Codec {
         val header = ByteArray(16)
         var count = 0

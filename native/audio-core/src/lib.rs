@@ -86,3 +86,43 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_decode
 }
 
 pub mod transcription;
+
+#[cfg(all(target_os="android",feature="ffmpeg"))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateWavNative(
+    mut env:jni::JNIEnv,_class:jni::objects::JClass,
+    inputs:jni::objects::JObjectArray,output:jni::objects::JString,
+    rate:jni::sys::jint,channels:jni::sys::jint,depth:jni::sys::jint,gap_ms:jni::sys::jint,
+    callback:jni::objects::JObject
+)->jni::sys::jstring{
+    use ffmpeg::*;
+    use jni::{objects::JString,objects::JValue};
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let n=env.get_array_length(&inputs).map_err(|e|e.to_string())?;
+        if !(2..=1000).contains(&n)||!(8000..=768000).contains(&rate)||!(1..=8).contains(&channels)||!(0..=60000).contains(&gap_ms){return Err("Invalid concatenation parameters".into());}
+        let mut paths=Vec::with_capacity(n as usize);
+        for i in 0..n{
+            let obj=env.get_object_array_element(&inputs,i).map_err(|e|e.to_string())?;
+            let value=JString::from(obj);
+            let path:String=env.get_string(&value).map_err(|e|e.to_string())?.into();
+            env.delete_local_ref(value).map_err(|e|e.to_string())?;
+            paths.push(path);
+        }
+        let output:String=env.get_string(&output).map_err(|e|e.to_string())?.into();
+        let depth=match depth{16=>WavDepth::I16,24=>WavDepth::I24,32=>WavDepth::I32,132=>WavDepth::F32,164=>WavDepth::F64,_=>return Err("Invalid WAV depth".into())};
+        let layout=ChannelLayout::standard(channels as u32).ok_or("Invalid channel layout")?;
+        let target=ConversionTarget::Wav(PrecisionWavOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),quality:ResampleQuality::Standard,dither:Dither::Auto});
+        let refs:Vec<&str>=paths.iter().map(String::as_str).collect();
+        let shared=std::cell::RefCell::new(&mut env);
+        let (path,_)=ConcatenationEngine::concatenate_with_progress(&refs,std::path::Path::new(&output),target,(rate as u64)*(gap_ms as u64)/1000,
+            ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
+            |p|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(I)V",&[JValue::Int(p.percent.map(i32::from).unwrap_or(-1))]);}
+        ).map_err(|_|"Audio concatenation failed or cancelled".to_string())?;
+        path.into_os_string().into_string().map_err(|_|"Invalid output path".into())
+    }));
+    if env.exception_check().unwrap_or(true){return std::ptr::null_mut();}
+    match result{
+        Ok(Ok(path))=>env.new_string(path).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        other=>{let msg=match other{Ok(Err(e))=>e,_=>"Native concatenation panic".into()};let _=env.throw_new("java/lang/IllegalStateException",msg);std::ptr::null_mut()}
+    }
+}
