@@ -1336,3 +1336,18 @@ pub mod picture_block {
         }
     }
 }
+
+pub fn encode_ogg_with_covers(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,
+    tags:&[MetadataTag],covers:&[CoverArt],keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    if !matches!(options.format,OutputFormat::Ogg|OutputFormat::Opus)||covers.len()>1{
+        return Err(WavError::InvalidArgument);
+    }
+    let mut tags:Vec<_>=tags.iter().filter(|t|!t.key.eq_ignore_ascii_case("METADATA_BLOCK_PICTURE")).cloned().collect();
+    for cover in covers{
+        // NativeTags currently limits total text to 4 MiB, including Base64.
+        if cover.data.len()>3*1024*1024{return Err(WavError::InvalidArgument);}
+        let block=picture_block::build(cover,3,"",0,0).map_err(|_|WavError::InvalidArgument)?;
+        tags.push(MetadataTag{key:"METADATA_BLOCK_PICTURE".into(),value:picture_block::base64(&block),scope:MetadataScope::AudioStream});
+    }
+    encode_lossy_tagged(input,output,options,control,&tags,keep_going)
+}
