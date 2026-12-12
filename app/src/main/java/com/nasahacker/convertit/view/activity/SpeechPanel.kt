@@ -33,7 +33,8 @@ internal fun SpeechPanel() {
     var exporting by remember { mutableStateOf(false) }
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
     val busy = task != null || exporting
-    LaunchedEffect(engine) {
+    var revision by remember { mutableStateOf(0) }
+    LaunchedEffect(engine, revision) {
         models = withContext(Dispatchers.IO) {
             SpeechModels.list(context).filter { runCatching { SpeechModels.open(context, it, engine) }.isSuccess }
         }
@@ -61,6 +62,7 @@ internal fun SpeechPanel() {
         Button(enabled = !busy, onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }) { Text("选择音频") }
         Text(source?.lastPathSegment ?: "尚未选择音频")
         Choice("识别引擎", SpeechCore.Engine.values().toList(), engine, !busy) { engine = it }
+        ModelImportPanel(engine, !busy) { revision++ }
         if (models.isEmpty()) Text("当前引擎没有已安装模型，请先导入模型")
         else Choice("模型", models, modelId, !busy) { modelId = it }
         Choice("语言", SpeechCore.Language.values().toList(), language, !busy) { language = it }

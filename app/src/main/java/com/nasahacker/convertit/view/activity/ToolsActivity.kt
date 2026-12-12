@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +49,21 @@ class ToolsActivity : ComponentActivity() {
         var format by remember { mutableStateOf(AudioCore.MergeFormat.WAV) }
         var expanded by remember { mutableStateOf(false) }
         var name by remember { mutableStateOf("merged") }
+        var rate by remember { mutableStateOf("48000") }
+        var channels by remember { mutableStateOf("2") }
+        var depth by remember { mutableStateOf("24") }
+        var gap by remember { mutableStateOf("0") }
+        var bitrate by remember { mutableStateOf("192") }
+        var compression by remember { mutableStateOf("5") }
+        var advanced by remember { mutableStateOf(false) }
+        val valid = (rate.toIntOrNull() ?: 0) in 8000..768000 &&
+            (channels.toIntOrNull() ?: 0) in 1..8 &&
+            depth.toIntOrNull() in listOf(16,24,32,132,164) &&
+            (gap.toIntOrNull() ?: -1) in 0..60000 &&
+            (bitrate.toIntOrNull() ?: 0) in 1..1000 &&
+            (compression.toIntOrNull() ?: -1) in 0..8 &&
+            (format != AudioCore.MergeFormat.FLAC || depth.toIntOrNull() in listOf(16,24,32)) &&
+            (format in listOf(AudioCore.MergeFormat.WAV, AudioCore.MergeFormat.FLAC) || (channels.toIntOrNull() ?: 0) <= 2)
         var status by remember { mutableStateOf("") }
         var task by remember { mutableStateOf<MergeTask?>(null) }
         var destination by remember { mutableStateOf<Uri?>(null) }
@@ -77,11 +93,24 @@ class ToolsActivity : ComponentActivity() {
                     }
                 }
             }
+            OutlinedButton(onClick = { advanced = true }, enabled = task == null) { Text("高级参数") }
+            if (advanced) AlertDialog(onDismissRequest = { advanced = false },
+                title = { Text("输出参数") },
+                text = {
+                    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                        OutlinedTextField(rate, { rate = it }, label = { Text("采样率 Hz") })
+                        OutlinedTextField(channels, { channels = it }, label = { Text("声道数") })
+                        OutlinedTextField(depth, { depth = it }, label = { Text("位深：16/24/32/132(F32)/164(F64)") })
+                        OutlinedTextField(gap, { gap = it }, label = { Text("间隔 ms") })
+                        OutlinedTextField(bitrate, { bitrate = it }, label = { Text("码率 kbps") })
+                        OutlinedTextField(compression, { compression = it }, label = { Text("FLAC 压缩等级") })
+                    }
+                }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
             OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
             Text(status)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = task == null && sources.size >= 2 && name.isNotBlank(), onClick = {
-                    val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, destinationTree = destination))
+                Button(enabled = task == null && sources.size >= 2 && name.isNotBlank() && valid, onClick = {
+                    val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, rate.toInt(), channels.toInt(), depth.toInt(), gap.toInt(), bitrate.toInt(), compression.toInt(), destination))
                     task = job
                     scope.launch {
                         try {
