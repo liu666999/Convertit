@@ -84,3 +84,25 @@ mod tests {
 #[cfg(all(target_os="android",feature="whisper-vulkan"))]
 #[no_mangle]
 pub extern "system" fn Java_com_convertit_asr_NativeSmoke_vulkanDeviceCount(_env:jni::JNIEnv,_class:jni::objects::JClass)->jni::sys::jint{vulkan_device_count() as i32}
+
+#[cfg(all(target_os="android",feature="whisper-vulkan"))]
+#[no_mangle]
+pub extern "system" fn Java_com_convertit_asr_NativeSmoke_transcribeVulkan(
+    mut env:jni::JNIEnv,_class:jni::objects::JClass,
+    model:jni::objects::JString,pcm:jni::objects::JFloatArray,device:jni::sys::jint
+)->jni::sys::jstring{
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
+        let n=env.get_array_length(&pcm).map_err(|e|e.to_string())?;
+        if device<0||!(1..=480000).contains(&n){return Err("Invalid device or PCM length".into());}
+        let mut samples=vec![0f32;n as usize];
+        env.get_float_array_region(&pcm,0,&mut samples).map_err(|e|e.to_string())?;
+        let mut context=Context::open_vulkan(&model,device as u32).map_err(|e|format!("{e:?}"))?;
+        let segments=context.recognize(&samples,0,"auto",2,||true).map_err(|e|format!("{e:?}"))?;
+        Ok(segments.into_iter().map(|s|s.text).collect::<Vec<_>>().join(" "))
+    }));
+    match result{
+        Ok(Ok(text))=>env.new_string(text).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        other=>{let message=match other{Ok(Err(e))=>e,_=>"Native Vulkan ASR panic".into()};let _=env.throw_new("java/lang/IllegalStateException",message);std::ptr::null_mut()}
+    }
+}

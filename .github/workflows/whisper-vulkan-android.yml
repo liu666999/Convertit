@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - '.github/workflows/whisper-vulkan-android.yml'
+      - 'native/audio-core/src/transcription/whisper.rs'
+      - 'native/audio-core/whisper_bridge.cpp'
+      - 'native/audio-core/build.rs'
+      - 'native/audio-core/Cargo.toml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,3 +51,9 @@ jobs:
           loads=[l.split() for l in subprocess.check_output(["readelf","-lW",sys.argv[1]],text=True).splitlines() if l.strip().startswith("LOAD ")]
           assert loads and all(int(l[-1],16)>=16384 and (int(l[2],16)-int(l[1],16))%16384==0 for l in loads)
           PY
+      - name: Require Vulkan inference JNI entry point
+        run: |
+          core=native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so
+          readelf -Ws "$core" > "$RUNNER_TEMP/symbols"
+          grep -F Java_com_convertit_asr_NativeSmoke_transcribeVulkan "$RUNNER_TEMP/symbols"
+          grep -F Java_com_convertit_asr_NativeSmoke_vulkanDeviceCount "$RUNNER_TEMP/symbols"
