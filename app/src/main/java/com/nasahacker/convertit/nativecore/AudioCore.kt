@@ -16,8 +16,16 @@ object AudioCore {
 
     @JvmStatic private external fun detectHeader(header: ByteArray): Int
 
+    @JvmStatic private external fun decodeSilkNative(input: String, output: String): Int
+
+    fun decodeSilk(input: java.io.File, output: java.io.File): Int {
+        if (!loaded) return -5
+        return try { decodeSilkNative(input.absolutePath, output.absolutePath) }
+        catch (_: UnsatisfiedLinkError) { -5 }
+    }
+
     fun detect(input: InputStream): Codec {
-        val header = ByteArray(10)
+        val header = ByteArray(16)
         var count = 0
         while (count < header.size) {
             val n = input.read(header, count, header.size - count)
@@ -35,7 +43,7 @@ object AudioCore {
         fun starts(prefix: ByteArray) = bytes.size >= prefix.size &&
             prefix.indices.all { bytes[it] == prefix[it] }
         return when {
-            starts(byteArrayOf(2) + "#!SILK_V3".toByteArray()) -> Codec.TENCENT_SILK
+            starts("#!AMR\n".toByteArray() + byteArrayOf(2) + "#!SILK_V3".toByteArray()) || starts(byteArrayOf(2) + "#!SILK_V3".toByteArray()) -> Codec.TENCENT_SILK
             starts("#!SILK_V3".toByteArray()) -> Codec.SILK
             starts("#!AMR-WB\n".toByteArray()) -> Codec.AMR_WB
             starts("#!AMR\n".toByteArray()) -> Codec.AMR_NB
