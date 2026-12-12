@@ -14,9 +14,22 @@ fn invalid(msg: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, 
 pub fn decode_wav(mut input: impl Read, mut output: impl Write + Seek) -> io::Result<()> {
     let mut first = [0; 1];
     input.read_exact(&mut first)?;
+    if first[0] == b'#' {
+        let mut prefix = [0;5];
+        input.read_exact(&mut prefix)?;
+        if &prefix == b"!AMR\n" {
+            input.read_exact(&mut first)?;
+            if first[0] != 2 { return Err(invalid("Invalid wrapped SILK header")); }
+        } else if &prefix == b"!SILK" {
+            let mut tail = [0;3];
+            input.read_exact(&mut tail)?;
+            if &tail != b"_V3" { return Err(invalid("Invalid SILK header")); }
+            first[0] = 0;
+        } else { return Err(invalid("Invalid SILK header")); }
+    }
     let expected: &[u8] = match first[0] {
         2 => b"#!SILK_V3",
-        b'#' => b"!SILK_V3",
+        0 => b"",
         _ => return Err(invalid("Invalid SILK header")),
     };
     let mut rest = vec![0; expected.len()];
