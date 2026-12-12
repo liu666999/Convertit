@@ -1555,3 +1555,51 @@ mod metadata_policy_tests{
         assert!(result.covers.is_empty());
     }
 }
+
+pub enum ConversionTarget {
+    Mp3 { rate:u32, channels:u32, control:Mp3RateControl, quality:ResampleQuality },
+    Wav(PrecisionWavOptions),
+    Flac(FlacOptions),
+    Lossy { options:LossyOptions, control:RateControl },
+}
+pub enum ConversionError { Audio(WavError), Mp3(Mp3Error) }
+pub struct ConversionEngine;
+impl ConversionEngine {
+    pub fn convert(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut keep_going:impl FnMut()->bool)->Result<(),ConversionError>{
+        if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
+        let metadata=policy.resolve(input).map_err(ConversionError::Audio)?;
+        let tags=&metadata.tags;
+        let covers=&metadata.covers;
+        if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
+        match target {
+            ConversionTarget::Mp3{rate,channels,control,quality} =>
+                encode_mp3_tagged(input,output,rate,channels,control,quality,tags,covers,keep_going).map_err(ConversionError::Mp3),
+            ConversionTarget::Wav(options)=>{
+                let source=probe_source(input).map_err(|e|ConversionError::Audio(WavError::Decode(DecodeError::Native(e))))?;
+                let (rate,layout,depth)=options.resolve(&source).map_err(ConversionError::Audio)?;
+                encode_quality_wav_tagged(input,output,rate,layout,depth,options.dither,options.quality,tags,covers,keep_going).map_err(ConversionError::Audio)
+            },
+            ConversionTarget::Flac(options)=>encode_flac_with_covers(input,output,options,tags,covers,keep_going).map_err(ConversionError::Audio),
+            ConversionTarget::Lossy{options,control}=>{
+                match options.format {
+                    OutputFormat::Aac=>encode_aac_with_metadata(input,output,options,control,tags,covers,keep_going),
+                    OutputFormat::M4a=>encode_lossy_with_covers(input,output,options,control,tags,covers,keep_going),
+                    OutputFormat::Ogg|OutputFormat::Opus=>encode_ogg_with_covers(input,output,options,control,tags,covers,keep_going),
+                    _=>Err(WavError::InvalidArgument),
+                }.map_err(ConversionError::Audio)
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+    #[test]
+    fn cancellation_precedes_source_access(){
+        let policy=MetadataPolicy{tags:TagPolicy::Preserve,covers:CoverPolicy::Preserve};
+        let target=ConversionTarget::Mp3{rate:44100,channels:2,control:Mp3RateControl::Cbr(128),quality:ResampleQuality::Standard};
+        assert!(matches!(ConversionEngine::convert("missing",std::path::Path::new("unused"),target,&policy,||false),
+            Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)))));
+    }
+}
