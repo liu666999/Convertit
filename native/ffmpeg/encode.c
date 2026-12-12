@@ -104,7 +104,8 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     if (!e) return AVERROR(ENOMEM);
     int ret = avformat_alloc_output_context2(&e->fmt, NULL, mux, path);
     if (ret < 0) goto fail;
-    const AVCodec *codec = avcodec_find_encoder(id);
+    const AVCodec *codec = id == AV_CODEC_ID_VORBIS ? avcodec_find_encoder_by_name("libvorbis") :
+        id == AV_CODEC_ID_OPUS ? avcodec_find_encoder_by_name("libopus") : avcodec_find_encoder(id);
     if (!codec) { ret = AVERROR_ENCODER_NOT_FOUND; goto fail; }
     e->enc = avcodec_alloc_context3(codec);
     e->stream = avformat_new_stream(e->fmt, NULL);
@@ -254,7 +255,8 @@ int convertit_lossy_capability_mode(int format, int rate, int channels, int bitr
         case 4: id = AV_CODEC_ID_OPUS; break;
         default: return AVERROR(EINVAL);
     }
-    const AVCodec *codec = avcodec_find_encoder(id);
+    const AVCodec *codec = id == AV_CODEC_ID_VORBIS ? avcodec_find_encoder_by_name("libvorbis") :
+        id == AV_CODEC_ID_OPUS ? avcodec_find_encoder_by_name("libopus") : avcodec_find_encoder(id);
     if (!codec) return AVERROR_ENCODER_NOT_FOUND;
     AVCodecContext *ctx = avcodec_alloc_context3(codec);
     if (!ctx) return AVERROR(ENOMEM);
