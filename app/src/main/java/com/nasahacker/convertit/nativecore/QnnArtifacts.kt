@@ -1,0 +1,79 @@
+package com.nasahacker.convertit.nativecore
+
+import android.content.Context
+import android.os.Build
+import java.io.File
+import java.io.InterruptedIOException
+import java.security.MessageDigest
+import java.util.UUID
+import org.json.JSONArray
+
+/** Disposable artifacts separate from model storage and backups. */
+object QnnArtifacts {
+    private fun root(context: Context) = File(context.cacheDir,"qnn-context-v1")
+    private fun sha(md: MessageDigest) = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun qnn(request: SpeechRequest) = request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)
+    fun cacheDirectory(context: Context,model: SpeechModels.Installed,request: SpeechRequest,active: ()->Boolean): File? {
+        if (!request.qnn.graphCache || request.acceleration != SpeechCore.Acceleration.QNN_HTP) return null
+        val md = MessageDigest.getInstance("SHA-256")
+        val appVersion = context.packageManager.getPackageInfo(context.packageName,0).versionName
+        val identity = listOf("ctx-v1","qnn-2.52.0","ort-1.29.0",Build.FINGERPRINT,Build.HARDWARE,appVersion,
+            request.engine.name,request.language.name,request.threads.toString(),request.qnn.nativeFlags(request.acceleration).toString())
+        identity.forEach { md.update(it.orEmpty().toByteArray(Charsets.UTF_8)); md.update(0.toByte()) }
+        val files = listOfNotNull(model.model,model.tokens,File(model.model.parentFile,"decoder.onnx").takeIf { request.engine == SpeechCore.Engine.WHISPER_ONNX })
+        for(file in files) {
+            md.update(file.name.toByteArray(Charsets.UTF_8)); md.update(0.toByte())
+            val fileDigest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer=ByteArray(256*1024)
+                while(true) {
+                    if(!active()) throw InterruptedIOException("计算图缓存准备已取消")
+                    val n=input.read(buffer)
+                    if(n<0) break
+                    fileDigest.update(buffer,0,n)
+                }
+            }
+            md.update(fileDigest.digest())
+        }
+        val directory = File(root(context),sha(md))
+        root(context).listFiles().orEmpty().filter { it.isDirectory && it != directory }
+            .sortedByDescending { it.lastModified() }.drop(3).forEach { it.deleteRecursively() }
+        if (!directory.isDirectory && !directory.mkdirs()) return null
+        directory.setLastModified(System.currentTimeMillis())
+        return directory
+    }
+    fun profileDirectory(context: Context,request: SpeechRequest): File? {
+        if (!request.qnn.profiling || !qnn(request)) return null
+        return File(context.cacheDir,"qnn-profile-"+UUID.randomUUID()).apply { check(mkdirs()) }
+    }
+    fun clear(context: Context) {
+        SpeechCore.releaseSession()
+        check(!root(context).exists() || root(context).deleteRecursively()) { "无法清除计算图缓存" }
+    }
+    fun summarize(dir: File): String {
+        data class Counts(var events: Long = 0,var micros: Double = 0.0)
+        val providers = linkedMapOf<String,Counts>()
+        var incomplete = false
+        for(file in dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }) {
+            if(file.length()>64L*1024*1024) { incomplete=true; continue }
+            try {
+                val entries=JSONArray(file.readText())
+                for(i in 0 until entries.length()) {
+                    val event=entries.optJSONObject(i) ?: continue
+                    if(event.optString("cat")!="Node" || !event.optString("name").endsWith("_kernel_time")) continue
+                    val provider=event.optJSONObject("args")?.optString("provider").orEmpty()
+                    if(provider.isBlank()) continue
+                    val duration=event.optDouble("dur",0.0)
+                    if(!duration.isFinite() || duration<0) continue
+                    providers.getOrPut(provider){Counts()}.apply { events++; micros+=duration }
+                }
+            } catch(_: Exception) { incomplete=true }
+        }
+        if(providers.isEmpty()) return "诊断：未取得可用算子执行事件"
+        val entries = providers.entries.joinToString(" / ") { (name,value) ->
+            val label = when(name) { "QNNExecutionProvider" -> "QNN"; "CPUExecutionProvider" -> "CPU"; else -> name }
+            "%s %d次 %.1fms".format(java.util.Locale.ROOT,label,value.events,value.micros/1000.0)
+        }
+        return "算子事件 "+entries+if(incomplete) "（部分日志）" else ""
+    }
+}

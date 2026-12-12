@@ -56,3 +56,153 @@ adapter = r'''
 source = source.replace("#include <algorithm>", "#include <algorithm>\n#include <stdexcept>", 1)
 path.write_text(source.replace(anchor, adapter + anchor, 1))
 print("Prepared experimental QNN session adapter; runtime validation required")
+
+# Separate paths for each model session: Whisper has two independently compiled graphs.
+helper = r'''
+#ifndef CONVERTIT_QNN_ARTIFACTS_H
+#define CONVERTIT_QNN_ARTIFACTS_H
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+#include "sherpa-onnx/csrc/session.h"
+#include "sherpa-onnx/csrc/file-utils.h"
+#include "sherpa-onnx/csrc/offline-model-config.h"
+namespace sherpa_onnx {
+inline bool ConvertitIsQnn(const std::string &p) {
+  return p == "qnn-htp" || p == "qnn-gpu" ||
+         p.rfind("qnn-htp:",0)==0 || p.rfind("qnn-gpu:",0)==0;
+}
+inline std::string ConvertitArtifactDir(const char *key) {
+  const char *value=std::getenv(key);
+  return value ? value : "";
+}
+inline std::string ConvertitMetadata(Ort::Session &session) {
+  Ort::AllocatorWithDefaultOptions allocator;
+  auto md=session.GetModelMetadata();
+  auto keys=md.GetCustomMetadataMapKeysAllocated(allocator);
+  std::vector<std::string> ordered;
+  for (auto &key:keys) if(key) ordered.emplace_back(key.get());
+  std::sort(ordered.begin(),ordered.end());
+  std::ostringstream out;
+  for(const auto &key:ordered) {
+    auto val=md.LookupCustomMetadataMapAllocated(key.c_str(),allocator);
+    std::string value=val ? val.get() : "";
+    out<<key.size()<<":"<<key<<value.size()<<":"<<value;
+  }
+  out<<" inputs:"<<session.GetInputCount()<<" outputs:"<<session.GetOutputCount();
+  for(size_t i=0;i<session.GetInputCount();++i) {
+    auto name=session.GetInputNameAllocated(i,allocator);
+    out<<" i:"<<name.get();
+  }
+  for(size_t i=0;i<session.GetOutputCount();++i) {
+    auto name=session.GetOutputNameAllocated(i,allocator);
+    out<<" o:"<<name.get();
+  }
+  return out.str();
+}
+inline void ConvertitFinishProfile(Ort::Session *session) noexcept {
+  if (!session || ConvertitArtifactDir("CONVERTIT_QNN_PROFILE_DIR").empty()) return;
+  try {
+    Ort::AllocatorWithDefaultOptions allocator;
+    auto filename=session->EndProfilingAllocated(allocator);
+    (void)filename;
+  } catch (...) {}
+}
+inline std::unique_ptr<Ort::Session> ConvertitOpenQnnFile(
+    Ort::Env &env,const std::string &model,const OfflineModelConfig &config,
+    const char *role) {
+  const auto profile=ConvertitArtifactDir("CONVERTIT_QNN_PROFILE_DIR");
+  const auto cache=ConvertitArtifactDir("CONVERTIT_QNN_CACHE_DIR");
+  auto options=[&](){
+    auto opts=GetSessionOptions(config);
+    if(!profile.empty()) {
+      auto prefix=profile+"/"+role;
+      opts.EnableProfiling(SHERPA_ONNX_TO_ORT_PATH(prefix));
+    }
+    return opts;
+  };
+  if(cache.empty() || config.provider.rfind("qnn-htp",0)!=0) {
+    auto opts=options();
+    return std::make_unique<Ort::Session>(env,SHERPA_ONNX_TO_ORT_PATH(model),opts);
+  }
+  const auto ctx=cache+"/"+role+".onnx";
+  const auto marker=cache+"/"+role+".meta";
+  const auto temp=cache+"/"+role+".pending.onnx";
+  auto erase=[&](){std::remove(ctx.c_str());std::remove(marker.c_str());std::remove(temp.c_str());};
+  {
+    std::ifstream stamp(marker,std::ios::binary);
+    std::ifstream cached(ctx,std::ios::binary);
+    if(stamp && cached) {
+      std::string expected((std::istreambuf_iterator<char>(stamp)),std::istreambuf_iterator<char>());
+      try {
+        auto opts=options();
+        auto session=std::make_unique<Ort::Session>(env,SHERPA_ONNX_TO_ORT_PATH(ctx),opts);
+        if(!expected.empty() && ConvertitMetadata(*session)==expected) return session;
+        ConvertitFinishProfile(session.get());
+      } catch (...) {}
+    }
+  }
+  erase();
+  try {
+    auto opts=options();
+    opts.AddConfigEntry("ep.context_enable","1");
+    opts.AddConfigEntry("ep.context_embed_mode","1");
+    opts.AddConfigEntry("ep.context_file_path",temp.c_str());
+    auto session=std::make_unique<Ort::Session>(env,SHERPA_ONNX_TO_ORT_PATH(model),opts);
+    std::ifstream generated(temp,std::ios::binary|std::ios::ate);
+    if(generated && generated.tellg()>0) {
+      generated.close();
+      auto metadata=ConvertitMetadata(*session);
+      if(std::rename(temp.c_str(),ctx.c_str())==0) {
+        std::ofstream stamp(marker,std::ios::binary|std::ios::trunc);
+        stamp<<metadata;
+        stamp.close();
+        if(!stamp) erase();
+      } else erase();
+    } else erase();
+    return session;
+  } catch (...) {
+    erase();
+    auto opts=options();
+    return std::make_unique<Ort::Session>(env,SHERPA_ONNX_TO_ORT_PATH(model),opts);
+  }
+}
+}  // namespace sherpa_onnx
+#endif
+'''
+(root / "sherpa-onnx/csrc/convertit-qnn-artifacts.h").write_text(helper)
+def edit_model(filename, transform):
+    p = root / "sherpa-onnx/csrc" / filename
+    content = p.read_text()
+    anchor = '#include "sherpa-onnx/csrc/session.h"'
+    if content.count(anchor) != 1:
+        raise SystemExit("Unexpected model includes: " + filename)
+    content = content.replace(anchor, anchor + '\n#include "sherpa-onnx/csrc/convertit-qnn-artifacts.h"')
+    p.write_text(transform(content))
+def once(text, old, new):
+    if old not in text:
+        raise SystemExit("Missing pinned source anchor: " + old[:100])
+    return text.replace(old,new,1)
+def whisper(text):
+    for role in ("encoder","decoder"):
+        old = '    '+role+'_sess_ = std::make_unique<Ort::Session>(\n        env_, SHERPA_ONNX_TO_ORT_PATH(config.whisper.'+role+'), sess_opts_);'
+        new = '    if (ConvertitIsQnn(config.provider)) {\n      '+role+'_sess_ = ConvertitOpenQnnFile(env_,config.whisper.'+role+',config,"'+role+'");\n    } else {\n  '+old+'\n    }'
+        text = once(text,old,new)
+    return once(text,'  std::pair<Ort::Value, Ort::Value> ForwardEncoder(Ort::Value features) {',
+        '  ~Impl() { ConvertitFinishProfile(encoder_sess_.get()); ConvertitFinishProfile(decoder_sess_.get()); }\n\n  std::pair<Ort::Value, Ort::Value> ForwardEncoder(Ort::Value features) {')
+def sense(text):
+    text = once(text,'    auto buf = ReadFile(config_.sense_voice.model);\n    Init(buf.data(), buf.size());',
+        '    if (ConvertitIsQnn(config_.provider)) {\n      sess_ = ConvertitOpenQnnFile(env_,config_.sense_voice.model,config_,"sensevoice");\n      Init(nullptr,0);\n    } else {\n      auto buf = ReadFile(config_.sense_voice.model);\n      Init(buf.data(), buf.size());\n    }')
+    text = once(text,'    sess_ = std::make_unique<Ort::Session>(env_, model_data, model_data_length,\n                                            sess_opts_);',
+        '    if (!sess_) sess_ = std::make_unique<Ort::Session>(env_, model_data, model_data_length,\n                                            sess_opts_);')
+    return once(text,'  const OfflineSenseVoiceModelMetaData &GetModelMetadata() const {',
+        '  ~Impl() { ConvertitFinishProfile(sess_.get()); }\n\n  const OfflineSenseVoiceModelMetaData &GetModelMetadata() const {')
+edit_model("offline-whisper-model.cc",whisper)
+edit_model("offline-sense-voice-model.cc",sense)
+print("Prepared experimental file-context cache and ORT execution profiling")

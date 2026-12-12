@@ -18,7 +18,7 @@ class SpeechSettings(context: Context) {
         prefs.edit().putString("engine",engine.name).putString("acceleration",acceleration.name)
             .putString("language",language.name).putString("format",format.name).putInt("threads",threads)
             .putString("strategy",qnn.strategy.name).putString("precision",qnn.precision.name)
-            .putString("performance",qnn.performance.name).putInt("chunk",options.chunkSeconds)
+            .putString("performance",qnn.performance.name).putBoolean("graphCache",qnn.graphCache).putBoolean("profiling",qnn.profiling).putInt("chunk",options.chunkSeconds)
             .putBoolean("quiet",options.skipQuietChunks).putBoolean("reuse",options.reuseSession).apply()
     }
 }

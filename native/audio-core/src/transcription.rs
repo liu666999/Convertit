@@ -265,7 +265,7 @@ mod session_cache {
         }
     }
     #[derive(PartialEq,Eq)]
-    pub struct Key {pub files:Vec<FileKey>,pub engine:i32,pub language:i32,pub threads:i32,pub preference:i32,pub policy:i32}
+    pub struct Key {pub files:Vec<FileKey>,pub engine:i32,pub language:i32,pub threads:i32,pub preference:i32,pub policy:i32,pub cache_dir:String}
     pub struct Entry {pub key:Key,pub backend:Box<dyn Recognizer>,pub selected:i32}
     thread_local!{static CACHE:RefCell<Option<Entry>>=RefCell::new(None);}
     pub fn take(key:&Key)->Option<Entry>{
@@ -284,12 +284,26 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_relea
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,cache_dir:jni::objects::JString,profile_dir:jni::objects::JString,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
     let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
         let input:String=env.get_string(&input).map_err(|e|e.to_string())?.into();
+        let cache_dir:String=env.get_string(&cache_dir).map_err(|e|e.to_string())?.into();
+        let profile_dir:String=env.get_string(&profile_dir).map_err(|e|e.to_string())?.into();
+        // Production JNI runs on a serialized native worker. Restore previous values on exit.
+        struct ArtifactEnv(Vec<(&'static str,Option<std::ffi::OsString>)>);
+        impl Drop for ArtifactEnv {fn drop(&mut self){for (key,old) in self.0.drain(..){
+            if let Some(value)=old{std::env::set_var(key,value);}else{std::env::remove_var(key);}
+        }}}
+        let mut artifacts=ArtifactEnv(Vec::new());
+        for (key,value) in [("CONVERTIT_QNN_CACHE_DIR",&cache_dir),("CONVERTIT_QNN_PROFILE_DIR",&profile_dir)]{
+            if value.contains('\0') || (!value.is_empty() && !std::path::Path::new(value).is_dir()){return Err("Invalid artifact directory".into());}
+            artifacts.0.push((key,std::env::var_os(key)));
+            if value.is_empty(){std::env::remove_var(key);}else{std::env::set_var(key,value);}
+        }
+        let reuse_session=if profile_dir.is_empty(){reuse_session}else{0};
         let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
         let tokens:String=env.get_string(&tokens).map_err(|e|e.to_string())?.into();
         let language=match language{0=>Language::Auto,1=>Language::Chinese,2=>Language::English,3=>Language::Japanese,4=>Language::Korean,5=>Language::Cantonese,6=>Language::French,7=>Language::German,8=>Language::Spanish,9=>Language::Russian,10=>Language::Italian,11=>Language::Portuguese,12=>Language::Thai,13=>Language::Vietnamese,14=>Language::Indonesian,15=>Language::Arabic,16=>Language::Hindi,17=>Language::Turkish,_=>return Err("Invalid language".into())};
@@ -308,7 +322,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             let decoder=std::path::Path::new(&model).with_file_name("decoder.onnx");
             files.push(session_cache::FileKey::new(decoder.to_str().ok_or("Invalid decoder path")?)?);
         }
-        let key=session_cache::Key{files,engine,language:language as i32,threads,preference,policy};
+        let key=session_cache::Key{files,engine,language:language as i32,threads,preference,policy,cache_dir:cache_dir.clone()};
         let reused=if reuse_session!=0{session_cache::take(&key)}else{session_cache::clear();None};
         let mut selected=4i32;
         let was_reused=reused.is_some();

@@ -40,6 +40,8 @@ internal fun SpeechPanel() {
     var strategy by rememberSaveable { mutableStateOf(preferences.enum("strategy",SpeechCore.QnnStrategy.MIXED)) }
     var precision by rememberSaveable { mutableStateOf(preferences.enum("precision",SpeechCore.HtpPrecision.AUTO)) }
     var performance by rememberSaveable { mutableStateOf(preferences.enum("performance",SpeechCore.HtpPerformance.DEFAULT)) }
+    var graphCache by rememberSaveable { mutableStateOf(preferences.flag("graphCache")) }
+    var profiling by rememberSaveable { mutableStateOf(preferences.flag("profiling")) }
     val backends = capabilities[engine].orEmpty()
     LaunchedEffect(probeRevision) {
         probing = true
@@ -66,9 +68,9 @@ internal fun SpeechPanel() {
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
-    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,chunkSeconds,skipQuiet,reuseSession,probing) {
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,probing) {
         if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -181,6 +183,19 @@ internal fun SpeechPanel() {
                 display = { when(it) { SpeechCore.HtpPrecision.AUTO -> "自动匹配"; SpeechCore.HtpPrecision.FP16 -> "FP16 浮点"; SpeechCore.HtpPrecision.QUANTIZED -> "保留量化格式" } }) { precision = it }
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) ParameterChoice("NPU 性能模式",SpeechCore.HtpPerformance.entries,performance,!busy,
                 display = { when(it) { SpeechCore.HtpPerformance.DEFAULT -> "系统默认"; SpeechCore.HtpPerformance.BALANCED -> "均衡"; SpeechCore.HtpPerformance.BURST -> "短时爆发"; SpeechCore.HtpPerformance.SUSTAINED -> "持续高性能"; SpeechCore.HtpPerformance.POWER_SAVER -> "节能" } }) { performance = it }
+            if (acceleration == SpeechCore.Acceleration.QNN_HTP) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("持久化 QNN 计算图缓存",Modifier.weight(1f)); Switch(graphCache,{graphCache = it},enabled = !busy)
+                }
+                Text("实验性：按模型内容和设备配置隔离，缓存不兼容时使用原模型。",style = MaterialTheme.typography.bodySmall)
+                TextButton(enabled = !busy,onClick = { scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { QnnArtifacts.clear(context) } }.onSuccess { status = "已清除计算图缓存" }.onFailure { status = it.message ?: "清除失败" }
+                } }) { Text("清除计算图缓存") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("ORT 实际执行诊断",Modifier.weight(1f)); Switch(profiling,{profiling = it},enabled = !busy)
+            }
+            if(profiling) Text("记录实际算子执行事件与耗时；本次禁用内存会话复用，诊断会增加开销。",style = MaterialTheme.typography.bodySmall)
             Text(if (strategy == SpeechCore.QnnStrategy.STRICT) "严格模式：不支持的模型算子将导致初始化失败。" else "混合模式：优先选定硬件，允许不支持的算子由 CPU 执行。实际分配仍需诊断。",
                 style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) Text("精度设置不会重新量化模型。INT8/INT4 取决于模型本身及运行库支持。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -212,7 +227,7 @@ internal fun SpeechPanel() {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession)))
                 val selectedFormat = format
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
@@ -220,7 +235,7 @@ internal fun SpeechPanel() {
                     val text = job.run { p ->
                         val provider = p.backend?.let { " · 会话 " + backendLabel(it) + (if(p.reused) "（复用）" else "（新建）") + " · 初始化 " + p.initMs + "ms" } ?: ""
                         val speed = if (p.processedMs > 0 && p.elapsedMs > 0) " · %.2f× 实时".format(java.util.Locale.ROOT,p.processedMs.toDouble()/p.elapsedMs) else ""
-                        summary = "音频 " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed
+                        summary = "音频 " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed + if(p.diagnostics.isBlank()) "" else " · " + p.diagnostics
                         report(p.phase.name + " · " + summary)
                     }
                     TaskCenter.Output(text, selectedFormat, summary = summary)
