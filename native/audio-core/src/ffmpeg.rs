@@ -300,15 +300,23 @@ extern "C" fn receive_f64<F: FnMut(&[f64]) -> bool>(
     }
 }
 extern "C" {
-    fn convertit_decode_f64_layout(path: *const c_char, rate: i32, channels: i32, mask: u64,
+    fn convertit_decode_f64_quality(path: *const c_char, rate: i32, channels: i32, mask: u64, quality: i32,
         sink: extern "C" fn(*mut c_void, *const f64, i32, i32) -> i32, opaque: *mut c_void) -> i32;
 }
 pub fn decode_f64<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, channels: u32,
     callback: F) -> Result<(), DecodeError> {
     decode_f64_layout(path, rate, ChannelLayout::standard(channels).ok_or(DecodeError::InvalidArgument)?, callback)
 }
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResampleQuality { Fast = 0, #[default] Standard = 1, High = 2, Ultra = 3 }
+
 pub fn decode_f64_layout<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, layout: ChannelLayout,
     callback: F) -> Result<(), DecodeError> {
+    decode_f64_quality(path, rate, layout, ResampleQuality::Standard, callback)
+}
+pub fn decode_f64_quality<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, layout: ChannelLayout,
+    quality: ResampleQuality, callback: F) -> Result<(), DecodeError> {
     let channels = layout.channels();
     if ChannelLayout::from_mask(u64::from(layout.mask)).is_none() { return Err(DecodeError::InvalidArgument); }
     if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
@@ -316,7 +324,7 @@ pub fn decode_f64_layout<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, layout
     }
     let path = CString::new(path).map_err(|_| DecodeError::InvalidArgument)?;
     let mut s = FloatSink { callback, channels: channels as i32, error: None };
-    let ret = unsafe { convertit_decode_f64_layout(path.as_ptr(), rate as i32, channels as i32, u64::from(layout.mask),
+    let ret = unsafe { convertit_decode_f64_quality(path.as_ptr(), rate as i32, channels as i32, u64::from(layout.mask), quality as i32,
         receive_f64::<F>, (&mut s as *mut FloatSink<F>).cast()) };
     if let Some(e) = s.error { return Err(e); }
     if ret < 0 { Err(DecodeError::Native(ret)) } else { Ok(()) }
@@ -419,7 +427,12 @@ pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: 
     encode_layout_wav(input, output, rate, layout, depth, dither, keep_going)
 }
 pub fn encode_layout_wav(input: &str, output: &std::path::Path, rate: u32,
-    layout: ChannelLayout, depth: WavDepth, dither: Dither, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    layout: ChannelLayout, depth: WavDepth, dither: Dither, keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    encode_quality_wav(input, output, rate, layout, depth, dither, ResampleQuality::Standard, keep_going)
+}
+pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
+    layout: ChannelLayout, depth: WavDepth, dither: Dither, quality: ResampleQuality,
+    mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
     use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
     let channels = layout.channels();
     if ChannelLayout::from_mask(u64::from(layout.mask)).is_none() { return Err(WavError::InvalidArgument); }
@@ -434,7 +447,7 @@ pub fn encode_layout_wav(input: &str, output: &std::path::Path, rate: u32,
         let mut error = None;
         let mut bytes = Vec::with_capacity(32768);
         let mut noise = match dither { Dither::Tpdf { seed } if !depth.float() => Some(Noise(if seed == 0 { 1 } else { seed })), _ => None };
-        let decoded = decode_f64_layout(input, rate, layout, |pcm| {
+        let decoded = decode_f64_quality(input, rate, layout, quality, |pcm| {
             for chunk in pcm.chunks(4096) {
                 if !keep_going() { return false; }
                 bytes.clear();
