@@ -15,10 +15,12 @@ object TaskCenter {
     private val mutex = kotlinx.coroutines.sync.Mutex()
     private val state = MutableStateFlow<List<Job>>(emptyList())
     val jobs = state.asStateFlow()
+    private var appContext: android.content.Context? = null
     private var store: android.content.SharedPreferences? = null
     private val controls = mutableMapOf<String, () -> Unit>()
     @Synchronized fun initialize(context: android.content.Context) {
         if (store != null) return
+        appContext = context.applicationContext
         store = context.applicationContext.getSharedPreferences("task-history", android.content.Context.MODE_PRIVATE)
         val saved = store?.getString("jobs", "[]") ?: "[]"
         val restored = runCatching {
@@ -62,6 +64,7 @@ object TaskCenter {
         controls[id] = { stopped.set(true); cancel() }
         state.value = state.value + Job(id,kind,title)
         persist()
+        appContext?.let { com.nasahacker.convertit.service.AudioTaskService.ensureRunning(it) }
         scope.launch {
             mutex.lock()
             try {
