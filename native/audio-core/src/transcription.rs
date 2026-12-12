@@ -163,3 +163,31 @@ mod backend_tests {
 
 #[cfg(feature="sherpa")]
 pub mod sherpa;
+
+// Android JNI entry points keep both native inference paths reachable in the cdylib.
+// These are internal smoke interfaces, not the final task API.
+#[cfg(all(target_os="android",feature="whisper",feature="sherpa"))]
+#[no_mangle]
+pub extern "system" fn Java_com_convertit_asr_NativeSmoke_transcribe(
+    mut env:jni::JNIEnv, _class:jni::objects::JClass,
+    engine:jni::sys::jint, model:jni::objects::JString, tokens:jni::objects::JString,
+    pcm:jni::objects::JFloatArray
+)->jni::sys::jstring{
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
+        let tokens:String=env.get_string(&tokens).map_err(|e|e.to_string())?.into();
+        let n=env.get_array_length(&pcm).map_err(|e|e.to_string())?;
+        if !(1..=480000).contains(&n){return Err("Invalid PCM length".into());}
+        let mut samples=vec![0f32;n as usize];
+        env.get_float_array_region(&pcm,0,&mut samples).map_err(|e|e.to_string())?;
+        match engine{
+            0=>whisper::Context::open(&model).and_then(|mut c|c.recognize(&samples,0,"auto",2,||true)).map(|s|s.into_iter().map(|x|x.text).collect::<Vec<_>>().join(" ")).map_err(|e|format!("{e:?}")),
+            1=>sherpa::Context::open(&model,&tokens,Language::Auto,2).and_then(|mut c|c.recognize_text(&samples,||true)).map_err(|e|format!("{e:?}")),
+            _=>Err("Unknown engine".into())
+        }
+    }));
+    match result{
+        Ok(Ok(text))=>env.new_string(text).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        other=>{let message=match other{Ok(Err(e))=>e,_=>"Native ASR panic".into()};let _=env.throw_new("java/lang/IllegalStateException",message);std::ptr::null_mut()}
+    }
+}

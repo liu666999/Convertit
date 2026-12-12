@@ -81,3 +81,10 @@ jobs:
               raise SystemExit("\n".join(errors))
           print("All inspected ARM64 ELF libraries meet 16 KiB LOAD alignment")
           PY
+      - name: Require retained ASR entry point and Sherpa dependency
+        run: |
+          core=native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so
+          readelf -Ws "$core" > "$RUNNER_TEMP/core-symbols.txt"
+          grep -F Java_com_convertit_asr_NativeSmoke_transcribe "$RUNNER_TEMP/core-symbols.txt"
+          readelf -d "$core" > "$RUNNER_TEMP/core-needed.txt"
+          grep -F '[libsherpa-onnx-c-api.so]' "$RUNNER_TEMP/core-needed.txt"
