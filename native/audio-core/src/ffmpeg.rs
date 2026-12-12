@@ -2190,3 +2190,36 @@ impl BatchQueue{
         self.manager.get(id).and_then(|t|t.actual_output())
     }
 }
+
+#[cfg(test)]
+mod audio_roundtrip_tests {
+    use super::*;
+    #[test]
+    fn flac_24bit_roundtrip_preserves_pcm() {
+        let dir=std::env::temp_dir().join(format!("convertit-roundtrip-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let source=dir.join("source.wav");
+        let target=dir.join("result.flac");
+        let samples:Vec<i32>=(0..4096).map(|i| ((i*7919)%16777216)-8388608).collect();
+        let mut wav=Vec::new();
+        let bytes=(samples.len()*3) as u32;
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48000u32.to_le_bytes());wav.extend_from_slice(&144000u32.to_le_bytes());
+        wav.extend_from_slice(&3u16.to_le_bytes());wav.extend_from_slice(&24u16.to_le_bytes());
+        wav.extend_from_slice(b"data");wav.extend_from_slice(&bytes.to_le_bytes());
+        for x in &samples {wav.extend_from_slice(&x.to_le_bytes()[..3]);}
+        std::fs::write(&source,wav).unwrap();
+        assert!(encode_precision_flac(source.to_str().unwrap(),&target,FlacOptions{
+            sample_rate:Some(48000),layout:ChannelLayout::standard(1),depth:Some(WavDepth::I24),
+            compression:5,quality:ResampleQuality::Standard,dither:Dither::Off
+        },||true).is_ok(),"FLAC encoding failed");
+        let mut actual=Vec::new();
+        assert!(decode_f64(target.to_str().unwrap(),48000,1,|pcm|{
+            actual.extend(pcm.iter().map(|x|(x*8388608.0).round() as i32));true
+        }).is_ok(),"FLAC decoding failed");
+        assert_eq!(actual,samples);
+    }
+}
