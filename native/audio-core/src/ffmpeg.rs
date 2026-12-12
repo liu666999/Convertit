@@ -301,7 +301,7 @@ extern "C" fn receive_f64<F: FnMut(&[f64]) -> bool>(
 }
 pub fn decode_f64<F: FnMut(&[f64]) -> bool>(path: &str, rate: u32, channels: u32,
     callback: F) -> Result<(), DecodeError> {
-    if !(8000..=768000).contains(&rate) || !(1..=2).contains(&channels) {
+    if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
         return Err(DecodeError::InvalidArgument);
     }
     let path = CString::new(path).map_err(|_| DecodeError::InvalidArgument)?;
@@ -338,7 +338,7 @@ impl WavDepth {
 fn precision_header(rate: u32, channels: u32, depth: WavDepth, size: u64) -> Vec<u8> {
     let align = channels * u32::from(depth.bits()) / 8;
     let frames = size / u64::from(align);
-    let header_len = if depth.float() { 94u64 } else { 80u64 };
+    let header_len = precision_header_len(channels, depth);
     let riff_size = header_len - 8 + size + (size & 1);
     let rf64 = riff_size > u32::MAX as u64;
     let mut h = Vec::new();
@@ -352,15 +352,23 @@ fn precision_header(rate: u32, channels: u32, depth: WavDepth, size: u64) -> Vec
     }
     h.extend_from_slice(&0u32.to_le_bytes());
     h.extend_from_slice(b"fmt ");
-    h.extend_from_slice(&(if depth.float() {18u32} else {16u32}).to_le_bytes());
-    h.extend_from_slice(&(if depth.float() {3u16} else {1u16}).to_le_bytes());
+    h.extend_from_slice(&(if channels > 2 {40u32} else if depth.float() {18u32} else {16u32}).to_le_bytes());
+    h.extend_from_slice(&(if channels > 2 {0xfffeu16} else if depth.float() {3u16} else {1u16}).to_le_bytes());
     h.extend_from_slice(&(channels as u16).to_le_bytes());
     h.extend_from_slice(&rate.to_le_bytes());
     h.extend_from_slice(&(rate * align).to_le_bytes());
     h.extend_from_slice(&(align as u16).to_le_bytes());
     h.extend_from_slice(&depth.bits().to_le_bytes());
-    if depth.float() {
+    if channels > 2 {
+        h.extend_from_slice(&22u16.to_le_bytes());
+        h.extend_from_slice(&depth.bits().to_le_bytes());
+        h.extend_from_slice(&CHANNEL_MASKS[channels as usize].to_le_bytes());
+        h.extend_from_slice(&(if depth.float() {3u32} else {1u32}).to_le_bytes());
+        h.extend_from_slice(&[0,0,16,0,128,0,0,170,0,56,155,113]);
+    } else if depth.float() {
         h.extend_from_slice(&0u16.to_le_bytes());
+    }
+    if depth.float() {
         h.extend_from_slice(b"fact");
         h.extend_from_slice(&4u32.to_le_bytes());
         h.extend_from_slice(&(frames.min(u32::MAX as u64) as u32).to_le_bytes());
@@ -393,7 +401,7 @@ impl Noise {
 pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: u32,
     channels: u32, depth: WavDepth, dither: Dither, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
     use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
-    if !(8000..=768000).contains(&rate) || !(1..=2).contains(&channels) {
+    if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
         return Err(WavError::InvalidArgument);
     }
     let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?;
@@ -412,7 +420,7 @@ pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: 
                     let x = if let Some(n) = noise.as_mut() { x + n.tpdf(depth.bits()) } else { x };
                     depth.append(x, &mut bytes);
                 }
-                let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX-100) else {
+                let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX-128) else {
                     error = Some(WavError::TooLarge); return false;
                 };
                 if let Err(e) = w.write_all(&bytes) { error = Some(WavError::Io(e)); return false; }
@@ -458,9 +466,9 @@ mod precision_tests {
 }
 
 pub fn estimate_wav_bytes(frames: u64, channels: u32, depth: WavDepth) -> Option<u64> {
-    if !(1..=2).contains(&channels) { return None; }
+    if !(1..=8).contains(&channels) { return None; }
     let data = frames.checked_mul(u64::from(channels) * u64::from(depth.bits()/8))?;
-    data.checked_add(data & 1)?.checked_add(if depth.float() {94} else {80})
+    data.checked_add(data & 1)?.checked_add(precision_header_len(channels, depth))
 }
 
 #[cfg(test)]
@@ -522,7 +530,7 @@ impl WavOptions {
         let rate = self.sample_rate.unwrap_or(source.audio.sample_rate);
         let channels = self.channels.unwrap_or(source.audio.channels);
         let depth = self.depth.or(source.depth).ok_or(WavError::InvalidArgument)?;
-        if !(8000..=768000).contains(&rate) || !(1..=2).contains(&channels) {
+        if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
             return Err(WavError::InvalidArgument);
         }
         Ok((rate,channels,depth))
@@ -539,5 +547,27 @@ mod source_tests {
         assert_eq!(options.resolve(&source).unwrap(),(96000,2,WavDepth::F64));
         let unknown = SourceInfo {depth:None,source_bits:None,..source};
         assert!(options.resolve(&unknown).is_err());
+    }
+}
+
+const CHANNEL_MASKS: [u32;9] = [0,4,3,0xb,0x33,0x607,0x60f,0x70f,0x63f];
+fn precision_header_len(channels: u32, depth: WavDepth) -> u64 {
+    if channels > 2 { if depth.float() {116} else {104} }
+    else if depth.float() {94} else {80}
+}
+#[cfg(test)]
+mod surround_tests {
+    use super::*;
+    #[test]
+    fn extensible_surround_header() {
+        for channels in 3..=8 {
+            for depth in [WavDepth::I24,WavDepth::F64] {
+                let h = precision_header(96000,channels,depth,0);
+                assert_eq!(h.len() as u64,precision_header_len(channels,depth));
+                assert_eq!(u16::from_le_bytes(h[56..58].try_into().unwrap()),0xfffe);
+                assert_eq!(u32::from_le_bytes(h[76..80].try_into().unwrap()),CHANNEL_MASKS[channels as usize]);
+                assert_eq!(CHANNEL_MASKS[channels as usize].count_ones(),channels);
+            }
+        }
     }
 }
