@@ -2061,3 +2061,41 @@ mod persistent_queue_tests{
         assert_eq!(q.pending_count(),0);
     }
 }
+
+ /// Publish a completed staging file without replacing an existing destination.
+ /// Staging must be on the same filesystem; hard-link creation is atomic.
+pub fn publish_unique_output(staging:&std::path::Path,requested:&std::path::Path)->std::io::Result<std::path::PathBuf>{
+    use std::io::{Error,ErrorKind};
+    let stem=requested.file_stem().ok_or_else(||Error::new(ErrorKind::InvalidInput,"missing filename"))?;
+    let parent=requested.parent().unwrap_or_else(||std::path::Path::new("."));
+    for n in 0..10000{
+        let candidate=if n==0{requested.to_path_buf()}else{
+            let mut name=stem.to_os_string();
+            name.push(format!(" ({n})"));
+            if let Some(ext)=requested.extension(){name.push(".");name.push(ext);}
+            parent.join(name)
+        };
+        match std::fs::hard_link(staging,&candidate){
+            Ok(())=>return Ok(candidate),
+            Err(e) if e.kind()==ErrorKind::AlreadyExists=>continue,
+            Err(e)=>return Err(e),
+        }
+    }
+    Err(Error::new(ErrorKind::AlreadyExists,"output name limit reached"))
+}
+#[cfg(test)]
+mod unique_output_tests{
+    use super::*;
+    #[test]
+    fn preserves_existing_output(){
+        let dir=std::env::temp_dir().join(format!("convertit-output-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let stage=dir.join("stage");let dest=dir.join("audio.mp3");
+        std::fs::write(&stage,b"new").unwrap();std::fs::write(&dest,b"old").unwrap();
+        let actual=publish_unique_output(&stage,&dest).unwrap();
+        assert_eq!(actual,dir.join("audio (1).mp3"));
+        assert_eq!(std::fs::read(&dest).unwrap(),b"old");
+        assert_eq!(std::fs::read(&actual).unwrap(),b"new");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
