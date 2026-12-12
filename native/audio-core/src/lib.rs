@@ -1,3 +1,6 @@
+#[cfg(feature = "ffmpeg")]
+pub mod ffmpeg;
+
 #[cfg(feature = "silk")]
 pub mod silk;
 
