@@ -27,7 +27,7 @@ static int emit(SwrContext *swr, AVFrame *frame, int channels, enum AVSampleForm
 }
 
 static int decode(const char *path, int rate, int channels, enum AVSampleFormat format, Sink sink) {
-    if (!path || (!sink.s16 && !sink.f64) || rate < 8000 || rate > (format == AV_SAMPLE_FMT_DBL ? 768000 : 192000) || channels < 1 || channels > 2)
+    if (!path || (!sink.s16 && !sink.f64) || rate < 8000 || rate > (format == AV_SAMPLE_FMT_DBL ? 768000 : 192000) || channels < 1 || channels > (format == AV_SAMPLE_FMT_DBL ? 8 : 2))
         return AVERROR(EINVAL);
     AVFormatContext *fmt = NULL;
     AVCodecContext *dec = NULL;
@@ -47,7 +47,8 @@ static int decode(const char *path, int rate, int channels, enum AVSampleFormat 
     if (!dec || !pkt || !frame) { ret = AVERROR(ENOMEM); goto done; }
     if ((ret = avcodec_parameters_to_context(dec, fmt->streams[stream]->codecpar)) < 0) goto done;
     if ((ret = avcodec_open2(dec, codec, NULL)) < 0) goto done;
-    av_channel_layout_default(&layout, channels);
+    static const uint64_t masks[] = {0, 0x4, 0x3, 0xb, 0x33, 0x607, 0x60f, 0x70f, 0x63f};
+    if ((ret = av_channel_layout_from_mask(&layout, masks[channels])) < 0) goto done;
     int eof = 0;
     while (!eof) {
         ret = av_read_frame(fmt, pkt);
