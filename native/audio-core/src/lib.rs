@@ -1,3 +1,6 @@
+#[cfg(feature = "silk")]
+pub mod silk;
+
 #[repr(i32)]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Codec {
