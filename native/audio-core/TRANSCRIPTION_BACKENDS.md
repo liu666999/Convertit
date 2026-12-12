@@ -15,3 +15,12 @@ backend; it is not advertised as available until compiled and tested.
   Never fabricate timestamps or advertise unsupported capabilities.
 - Compare accuracy, peak memory, latency and package size on the same device
   and audio fixtures before choosing a default.
+
+## Android architecture policy
+
+Speech recognition is ARM64 (arm64-v8a) only by product decision.
+Do not add x86, x86_64 or armeabi-v7a ASR builds. Existing audio-only
+ABI support remains unchanged. Require 16 KiB ELF LOAD alignment for all
+packaged ASR dependencies, including ONNX Runtime and C++ runtime; APK ZIP
+alignment and real-device loading remain separate release gates.
+Host tests are development verification, not Android ABI support.

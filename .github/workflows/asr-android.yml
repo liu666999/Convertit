@@ -58,3 +58,26 @@ jobs:
             readelf -d "$lib"
             readelf -lW "$lib"
           done
+      - name: Enforce ARM64 ELF and 16 KiB load alignment
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, subprocess
+          core=pathlib.Path("native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so")
+          libs=[core,*pathlib.Path(os.environ["SHERPA_PREFIX"],"lib").glob("*.so")]
+          errors=[]
+          for lib in libs:
+              header=subprocess.check_output(["readelf","-h",str(lib)],text=True)
+              if "AArch64" not in header:
+                  errors.append(f"{lib.name}: not AArch64")
+              lines=subprocess.check_output(["readelf","-lW",str(lib)],text=True).splitlines()
+              loads=[line.split() for line in lines if line.strip().startswith("LOAD ")]
+              if not loads:
+                  errors.append(f"{lib.name}: no LOAD segments")
+              for fields in loads:
+                  offset, address, alignment=int(fields[1],16),int(fields[2],16),int(fields[-1],16)
+                  if alignment<16384 or (address-offset)%16384:
+                      errors.append(f"{lib.name}: incompatible LOAD alignment {alignment:#x}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print("All inspected ARM64 ELF libraries meet 16 KiB LOAD alignment")
+          PY
