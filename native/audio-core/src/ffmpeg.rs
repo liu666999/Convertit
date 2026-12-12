@@ -1573,6 +1573,7 @@ mod metadata_policy_tests{
     }
 }
 
+#[derive(Clone)]
 pub enum ConversionTarget {
     Mp3 { rate:u32, channels:u32, control:Mp3RateControl, quality:ResampleQuality },
     Wav(PrecisionWavOptions),
@@ -1859,6 +1860,7 @@ mod manager_tests{
     }
 }
 
+#[derive(Clone)]
 pub struct BatchRequest {
     pub input:String,
     pub output:std::path::PathBuf,
@@ -1869,10 +1871,11 @@ pub struct BatchQueue {
     manager:ConversionTaskManager,
     pending:std::sync::Mutex<std::collections::VecDeque<(u64,BatchRequest)>>,
     drain_lock:std::sync::Mutex<()>,
+    retryable:std::sync::Mutex<std::collections::HashMap<u64,BatchRequest>>,
 }
 impl BatchQueue {
     pub fn new(parallel:usize)->Self{
-        Self{manager:ConversionTaskManager::new(parallel),pending:Default::default(),drain_lock:Default::default()}
+        Self{manager:ConversionTaskManager::new(parallel),pending:Default::default(),drain_lock:Default::default(),retryable:Default::default()}
     }
     pub fn enqueue(&self,request:BatchRequest)->u64{
         let task=self.manager.register();
@@ -1894,9 +1897,10 @@ impl BatchQueue {
                     let next=self.pending.lock().unwrap_or_else(|e|e.into_inner()).pop_front();
                     let Some((id,req))=next else{break;};
                     let result=match self.manager.get(id){
-                        Some(task)=>task.run(&req.input,&req.output,req.target,&req.policy,|_|{}),
+                        Some(task)=>task.run(&req.input,&req.output,req.target.clone(),&req.policy,|_|{}),
                         None=>Err(ConversionError::Audio(WavError::InvalidArgument)),
                     };
+                    if result.is_err(){self.retryable.lock().unwrap_or_else(|e|e.into_inner()).insert(id,req);}
                     results.lock().unwrap_or_else(|e|e.into_inner()).push((id,result));
                 });
             }
@@ -1961,5 +1965,49 @@ mod batch_summary_tests{
     fn unknown_active_progress_is_indeterminate(){
         let s=BatchSummary::from_snapshots(&[(1,p(ProgressPhase::Processing,None))]);
         assert_eq!(s.percent,None);
+    }
+}
+
+impl BatchQueue{
+    /// Remove a job only if no worker has claimed it.
+    pub fn remove_pending(&self,id:u64)->bool{
+        let mut pending=self.pending.lock().unwrap_or_else(|e|e.into_inner());
+        let Some(index)=pending.iter().position(|(n,_)|*n==id)else{return false;};
+        let (_,req)=pending.remove(index).unwrap();
+        if let Some(task)=self.manager.get(id){
+            task.cancel();
+            task.state.started.store(true,std::sync::atomic::Ordering::Release);
+            let mut p=task.state.progress.lock().unwrap_or_else(|e|e.into_inner());
+            p.phase=ProgressPhase::Cancelled;
+        }
+        self.retryable.lock().unwrap_or_else(|e|e.into_inner()).insert(id,req);
+        true
+    }
+    /// Consume a retry record, retaining the original task's terminal snapshot.
+    /// Existing output files are still protected by the encoders.
+    pub fn retry(&self,id:u64)->Option<u64>{
+        let req=self.retryable.lock().unwrap_or_else(|e|e.into_inner()).remove(&id)?;
+        Some(self.enqueue(req))
+    }
+    pub fn discard_retry(&self,id:u64)->bool{
+        self.retryable.lock().unwrap_or_else(|e|e.into_inner()).remove(&id).is_some()
+    }
+}
+#[cfg(test)]
+mod batch_retry_tests{
+    use super::*;
+    #[test]
+    fn removed_job_can_retry_with_fresh_id(){
+        let q=BatchQueue::new(1);
+        let id=q.enqueue(BatchRequest{input:"missing".into(),output:"unused".into(),
+            target:ConversionTarget::Mp3{rate:44100,channels:2,control:Mp3RateControl::Cbr(128),quality:ResampleQuality::Standard},
+            policy:MetadataPolicy{tags:TagPolicy::Clear,covers:CoverPolicy::Clear}});
+        assert!(q.remove_pending(id));
+        assert_eq!(q.pending_count(),0);
+        assert_eq!(q.summary().cancelled,1);
+        let new=q.retry(id).unwrap();
+        assert_ne!(id,new);
+        assert_eq!(q.pending_count(),1);
+        assert!(q.retry(id).is_none());
     }
 }
