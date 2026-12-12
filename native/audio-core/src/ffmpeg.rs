@@ -1871,15 +1871,18 @@ pub struct BatchQueue {
     manager:ConversionTaskManager,
     pending:std::sync::Mutex<std::collections::VecDeque<(u64,BatchRequest)>>,
     drain_lock:std::sync::Mutex<()>,
+    wake:std::sync::Condvar,
+    closed:std::sync::atomic::AtomicBool,
     retryable:std::sync::Mutex<std::collections::HashMap<u64,BatchRequest>>,
 }
 impl BatchQueue {
     pub fn new(parallel:usize)->Self{
-        Self{manager:ConversionTaskManager::new(parallel),pending:Default::default(),drain_lock:Default::default(),retryable:Default::default()}
+        Self{manager:ConversionTaskManager::new(parallel),pending:Default::default(),drain_lock:Default::default(),retryable:Default::default(),wake:Default::default(),closed:Default::default()}
     }
     pub fn enqueue(&self,request:BatchRequest)->u64{
         let task=self.manager.register();
         self.pending.lock().unwrap_or_else(|e|e.into_inner()).push_back((task.id(),request));
+        self.wake.notify_one();
         task.id()
     }
     pub fn cancel(&self,id:u64)->bool{self.manager.cancel(id)}
@@ -2009,5 +2012,52 @@ mod batch_retry_tests{
         assert_ne!(id,new);
         assert_eq!(q.pending_count(),1);
         assert!(q.retry(id).is_none());
+    }
+}
+
+impl BatchQueue {
+    /// Stop the persistent worker session after queued work finishes.
+    /// Requests added after workers exit remain available for a later drain().
+    pub fn stop_workers(&self){
+        let _pending=self.pending.lock().unwrap_or_else(|e|e.into_inner());
+        self.closed.store(true,std::sync::atomic::Ordering::Release);
+        self.wake.notify_all();
+    }
+    /// Run persistent workers on a background thread until stop_workers().
+    /// A stopped session is not restarted; drain() remains available.
+    pub fn serve(&self,notify:impl Fn(u64,Result<(),ConversionError>)+Sync){
+        let _drain=self.drain_lock.lock().unwrap_or_else(|e|e.into_inner());
+        std::thread::scope(|scope|{
+            for _ in 0..self.manager.max_parallel{
+                let notify=&notify;
+                scope.spawn(move||loop{
+                    let next={
+                        let mut q=self.pending.lock().unwrap_or_else(|e|e.into_inner());
+                        while q.is_empty()&&!self.closed.load(std::sync::atomic::Ordering::Acquire){
+                            q=self.wake.wait(q).unwrap_or_else(|e|e.into_inner());
+                        }
+                        q.pop_front()
+                    };
+                    let Some((id,req))=next else{break;};
+                    let result=match self.manager.get(id){
+                        Some(task)=>task.run(&req.input,&req.output,req.target.clone(),&req.policy,|_|{}),
+                        None=>Err(ConversionError::Audio(WavError::InvalidArgument)),
+                    };
+                    if result.is_err(){self.retryable.lock().unwrap_or_else(|e|e.into_inner()).insert(id,req);}
+                    notify(id,result);
+                });
+            }
+        });
+    }
+}
+#[cfg(test)]
+mod persistent_queue_tests{
+    use super::*;
+    #[test]
+    fn stopped_empty_queue_exits(){
+        let q=BatchQueue::new(2);
+        q.stop_workers();
+        q.serve(|_,_|panic!("unexpected task"));
+        assert_eq!(q.pending_count(),0);
     }
 }
