@@ -79,7 +79,7 @@ static int configure_rate_control(AVCodecContext *ctx, enum AVCodecID id, int mo
     return 0;
 }
 
-static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating, int mode, int quality) {
+static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating, int mode, int quality, const char *const *keys, const char *const *values, int count) {
     if (!out || !path || rate < 8000 || rate > (bits ? 655350 : 192000) || channels < 1 || channels > (bits ? 8 : 2) || bitrate < 0 || bitrate > 1000000)
         return AVERROR(EINVAL);
     *out = NULL;
@@ -130,6 +130,13 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     av_channel_layout_uninit(&input);
     if (ret < 0 || (ret = swr_init(e->swr)) < 0) goto fail;
     if (!(e->fmt->oformat->flags & AVFMT_NOFILE) && (ret = avio_open(&e->fmt->pb, path, AVIO_FLAG_WRITE)) < 0) goto fail;
+    if (count < 0 || count > 4096 || (count && (!keys || !values))) { ret=AVERROR(EINVAL); goto fail; }
+    if (count && format == 1) { ret=AVERROR(ENOSYS); goto fail; }
+    AVDictionary **tags = (format == 3 || format == 4) ? &e->stream->metadata : &e->fmt->metadata;
+    for (int i=0;i<count;++i) {
+        if (!keys[i] || !values[i] || !keys[i][0]) { ret=AVERROR(EINVAL); goto fail; }
+        if ((ret=av_dict_set(tags,keys[i],values[i],0))<0) goto fail;
+    }
     if ((ret = avformat_write_header(e->fmt, NULL)) < 0) goto fail;
     *out = e;
     return 0;
@@ -167,10 +174,10 @@ int convertit_encoder_finish(Encoder *e) {
 }
 
 int convertit_encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0,0,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0,0,0,NULL,NULL,0);
 }
 int convertit_flac_open(Encoder **out, const char *path, int rate, int channels, int bits, uint64_t mask, int compression) {
-    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0);
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,NULL,NULL,0);
 }
 int convertit_encoder_write(Encoder *e, const int16_t *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_S16) return AVERROR(EINVAL);
@@ -234,7 +241,7 @@ int convertit_lossy_capability_mode(int format, int rate, int channels, int bitr
 
 int convertit_lossy_open_f64(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
     if (format < 1 || format > 4 || bitrate <= 0) return AVERROR(EINVAL);
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,0,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,0,0,NULL,NULL,0);
 }
 int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_DBL) return AVERROR(EINVAL);
@@ -243,9 +250,17 @@ int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
 
 int convertit_lossy_open_mode(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int mode, int quality) {
     if (format < 1 || format > 4 || (mode == 0 && bitrate <= 0)) return AVERROR(EINVAL);
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality,NULL,NULL,0);
 }
 
 int convertit_lossy_capability(int format, int rate, int channels, int bitrate) {
     return convertit_lossy_capability_mode(format,rate,channels,bitrate,0,0);
+}
+
+int convertit_lossy_open_tagged(Encoder **out,const char *path,int format,int rate,int channels,int bitrate,int mode,int quality,const char *const *keys,const char *const *values,int count) {
+    if (format<1 || format>4 || (mode==0 && bitrate<=0)) return AVERROR(EINVAL);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality,keys,values,count);
+}
+int convertit_flac_open_tagged(Encoder **out,const char *path,int rate,int channels,int bits,uint64_t mask,int compression,const char *const *keys,const char *const *values,int count) {
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0,keys,values,count);
 }
