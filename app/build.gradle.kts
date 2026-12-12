@@ -13,7 +13,7 @@ android {
         if (providers.gradleProperty("convertitUnifiedArm64").orNull == "true") {
             ndk { abiFilters.add("arm64-v8a") }
         }
-        minSdk = 21
+        minSdk = if (providers.gradleProperty("convertitVulkan").orNull == "true") 24 else 21
         targetSdk = 34
         versionCode = 3
         versionName = "1.0.2-beta"

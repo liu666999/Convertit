@@ -16,7 +16,7 @@ for name, path in libs.items():
     if missing:
         raise SystemExit(f"{name}: missing dependencies {missing}")
 symbols = subprocess.check_output(["readelf","-Ws",str(core)],text=True)
-for symbol in ["Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative","Java_com_nasahacker_convertit_nativecore_AudioCore_decodeSilkNative"]:
+for symbol in ["Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative","Java_com_nasahacker_convertit_nativecore_AudioCore_decodeSilkNative","Java_com_nasahacker_convertit_nativecore_AudioCore_convertNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_capabilitiesNative"]:
     if symbol not in symbols:
         raise SystemExit(f"Missing JNI symbol: {symbol}")
 print("Unified native staging verified")

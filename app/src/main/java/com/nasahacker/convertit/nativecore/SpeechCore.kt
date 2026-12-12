@@ -7,6 +7,15 @@ object SpeechCore {
     enum class Acceleration { AUTO, QNN_HTP, QNN_GPU, VULKAN, CPU }
     enum class Language { AUTO, CHINESE, ENGLISH }
     enum class Format { TXT, SRT, VTT }
+    @JvmStatic private external fun capabilitiesNative(engine: Int): Int
+    fun available(engine: Engine): List<Acceleration> = try {
+        System.loadLibrary("convertit_audio_core")
+        val flags = capabilitiesNative(engine.ordinal)
+        buildList {
+            if (flags and 1 != 0) { add(Acceleration.AUTO); add(Acceleration.CPU) }
+            if (flags and 2 != 0) add(Acceleration.VULKAN)
+        }
+    } catch (_: LinkageError) { emptyList() }
     interface Callback {
         fun keepGoing(): Boolean
         fun onProgress(processedMs: Long)

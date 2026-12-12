@@ -289,3 +289,13 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         other=>{let msg=match other{Ok(Err(e))=>e,_=>"Native ASR panic".into()};let _=env.throw_new("java/lang/IllegalStateException",msg);std::ptr::null_mut()}
     }
 }
+
+#[cfg(all(target_os="android",feature="ffmpeg",any(feature="whisper",feature="sherpa")))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_capabilitiesNative(_env:jni::JNIEnv,_class:jni::objects::JClass,engine:jni::sys::jint)->jni::sys::jint{
+    let mut flags=0;
+    if (engine==0 && cfg!(feature="whisper")) || (engine==1 && cfg!(feature="sherpa")) {flags|=1;}
+    #[cfg(feature="whisper-vulkan")]
+    if engine==0 && std::panic::catch_unwind(whisper::vulkan_device_count).unwrap_or(0)>0 {flags|=2;}
+    flags
+}

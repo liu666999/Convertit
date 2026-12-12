@@ -22,7 +22,9 @@ internal fun SpeechPanel() {
     val scope = rememberCoroutineScope()
     var source by remember { mutableStateOf<Uri?>(null) }
     var engine by remember { mutableStateOf(SpeechCore.Engine.WHISPER) }
+    var backends by remember { mutableStateOf(emptyList<SpeechCore.Acceleration>()) }
     var acceleration by remember { mutableStateOf(SpeechCore.Acceleration.AUTO) }
+    LaunchedEffect(engine) { backends = withContext(Dispatchers.IO) { SpeechCore.available(engine) }; if (acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO }
     var language by remember { mutableStateOf(SpeechCore.Language.AUTO) }
     var format by remember { mutableStateOf(SpeechCore.Format.TXT) }
     var modelId by remember { mutableStateOf("") }
@@ -69,13 +71,13 @@ internal fun SpeechPanel() {
         ModelDownloadPanel(engine, modelId, !busy) { revision++ }
         if (models.isEmpty()) Text("当前引擎没有已安装模型，请先导入模型")
         else Choice("模型", models, modelId, !busy) { modelId = it }
-        Choice("推理后端", if (engine == SpeechCore.Engine.WHISPER) listOf(SpeechCore.Acceleration.AUTO, SpeechCore.Acceleration.CPU, SpeechCore.Acceleration.VULKAN) else listOf(SpeechCore.Acceleration.AUTO, SpeechCore.Acceleration.CPU), acceleration, !busy) { acceleration = it }
-        Text("Vulkan 需要对应构建及设备支持；QNN 尚未接入。")
+        Choice("推理后端", backends, acceleration, !busy) { acceleration = it }
+        Text(if (backends.isEmpty()) "当前原生识别引擎不可用" else "可用后端：${backends.joinToString()}")
         Choice("语言", SpeechCore.Language.values().toList(), language, !busy) { language = it }
         Choice("输出格式", SpeechCore.Format.values().toList(), format, !busy) { format = it }
         OutlinedTextField(threads, { threads = it }, label = { Text("推理线程（1–64）") }, enabled = !busy)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !busy && source != null && modelId.isNotBlank() && (threads.toIntOrNull() ?: 0) in 1..64, onClick = {
+            Button(enabled = !busy && acceleration in backends && source != null && modelId.isNotBlank() && (threads.toIntOrNull() ?: 0) in 1..64, onClick = {
                 val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
