@@ -1858,3 +1858,50 @@ mod manager_tests{
         assert!(!m.cancel(0));
     }
 }
+
+pub struct BatchRequest {
+    pub input:String,
+    pub output:std::path::PathBuf,
+    pub target:ConversionTarget,
+    pub policy:MetadataPolicy,
+}
+pub struct BatchQueue {
+    manager:ConversionTaskManager,
+    pending:std::sync::Mutex<std::collections::VecDeque<(u64,BatchRequest)>>,
+    drain_lock:std::sync::Mutex<()>,
+}
+impl BatchQueue {
+    pub fn new(parallel:usize)->Self{
+        Self{manager:ConversionTaskManager::new(parallel),pending:Default::default(),drain_lock:Default::default()}
+    }
+    pub fn enqueue(&self,request:BatchRequest)->u64{
+        let task=self.manager.register();
+        self.pending.lock().unwrap_or_else(|e|e.into_inner()).push_back((task.id(),request));
+        task.id()
+    }
+    pub fn cancel(&self,id:u64)->bool{self.manager.cancel(id)}
+    pub fn cancel_all(&self){self.manager.cancel_all();}
+    pub fn snapshots(&self)->Vec<(u64,ConversionProgress)>{self.manager.snapshots()}
+    /// Drain queued jobs using bounded scoped workers. Call on a background thread.
+    /// Enqueue before starting a drain; jobs arriving after workers exit require another drain.
+    pub fn drain(&self)->Vec<(u64,Result<(),ConversionError>)>{
+        let _drain=self.drain_lock.lock().unwrap_or_else(|e|e.into_inner());
+        let results=std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope|{
+            for _ in 0..self.manager.max_parallel{
+                let results=&results;
+                scope.spawn(move||loop{
+                    let next=self.pending.lock().unwrap_or_else(|e|e.into_inner()).pop_front();
+                    let Some((id,req))=next else{break;};
+                    let result=match self.manager.get(id){
+                        Some(task)=>task.run(&req.input,&req.output,req.target,&req.policy,|_|{}),
+                        None=>Err(ConversionError::Audio(WavError::InvalidArgument)),
+                    };
+                    results.lock().unwrap_or_else(|e|e.into_inner()).push((id,result));
+                });
+            }
+        });
+        let mut out=results.into_inner().unwrap_or_else(|e|e.into_inner());
+        out.sort_by_key(|v|v.0);out
+    }
+}
