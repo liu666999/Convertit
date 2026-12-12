@@ -22,6 +22,7 @@ internal fun SpeechPanel() {
     val scope = rememberCoroutineScope()
     var source by remember { mutableStateOf<Uri?>(null) }
     var engine by remember { mutableStateOf(SpeechCore.Engine.WHISPER) }
+    var acceleration by remember { mutableStateOf(SpeechCore.Acceleration.AUTO) }
     var language by remember { mutableStateOf(SpeechCore.Language.AUTO) }
     var format by remember { mutableStateOf(SpeechCore.Format.TXT) }
     var modelId by remember { mutableStateOf("") }
@@ -63,17 +64,19 @@ internal fun SpeechPanel() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(enabled = !busy, onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }) { Text("选择音频") }
         Text(source?.lastPathSegment ?: "尚未选择音频")
-        Choice("识别引擎", SpeechCore.Engine.values().toList(), engine, !busy) { engine = it }
+        Choice("识别引擎", SpeechCore.Engine.values().toList(), engine, !busy) { engine = it; acceleration = SpeechCore.Acceleration.AUTO }
         ModelImportPanel(engine, !busy) { revision++ }
         ModelDownloadPanel(engine, modelId, !busy) { revision++ }
         if (models.isEmpty()) Text("当前引擎没有已安装模型，请先导入模型")
         else Choice("模型", models, modelId, !busy) { modelId = it }
+        Choice("推理后端", if (engine == SpeechCore.Engine.WHISPER) listOf(SpeechCore.Acceleration.AUTO, SpeechCore.Acceleration.CPU, SpeechCore.Acceleration.VULKAN) else listOf(SpeechCore.Acceleration.AUTO, SpeechCore.Acceleration.CPU), acceleration, !busy) { acceleration = it }
+        Text("Vulkan 需要对应构建及设备支持；QNN 尚未接入。")
         Choice("语言", SpeechCore.Language.values().toList(), language, !busy) { language = it }
         Choice("输出格式", SpeechCore.Format.values().toList(), format, !busy) { format = it }
         OutlinedTextField(threads, { threads = it }, label = { Text("推理线程（1–64）") }, enabled = !busy)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy && source != null && modelId.isNotBlank() && (threads.toIntOrNull() ?: 0) in 1..64, onClick = {
-                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format))
+                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
                     val text = job.run { p -> report(p.phase.name + " " + p.processedMs / 1000 + "s") }

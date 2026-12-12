@@ -243,7 +243,7 @@ impl Recognizer for sherpa::Context{
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
@@ -254,9 +254,24 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let language=match language{0=>Language::Auto,1=>Language::Chinese,2=>Language::English,_=>return Err("Invalid language".into())};
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
+        if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
+        if preference==1 || preference==2 {return Err("QNN runtime unavailable".into());}
+        if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
         let mut backend:Box<dyn Recognizer>=match engine{
             #[cfg(feature="whisper")]
-            0=>Box::new(whisper::Context::open(&model).map_err(|e|format!("{e:?}"))?),
+            0=>{
+                #[cfg(feature="whisper-vulkan")]
+                let context=if preference==0 || preference==3 {
+                    match whisper::Context::open_vulkan(&model,0) {
+                        Ok(c)=>Ok(c),
+                        Err(_) if preference==0=>whisper::Context::open(&model),
+                        Err(e)=>Err(e),
+                    }
+                }else{whisper::Context::open(&model)};
+                #[cfg(not(feature="whisper-vulkan"))]
+                let context=if preference==3{return Err("Vulkan not compiled".into());}else{whisper::Context::open(&model)};
+                Box::new(context.map_err(|e|format!("{e:?}"))?)
+            },
             #[cfg(feature="sherpa")]
             1=>Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?),
             _=>return Err("Backend unavailable".into()),

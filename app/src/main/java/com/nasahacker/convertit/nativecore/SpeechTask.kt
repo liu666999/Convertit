@@ -8,7 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class SpeechRequest(val source: Uri, val modelId: String, val engine: SpeechCore.Engine,
     val language: SpeechCore.Language = SpeechCore.Language.AUTO, val threads: Int = 4,
-    val format: SpeechCore.Format = SpeechCore.Format.TXT)
+    val format: SpeechCore.Format = SpeechCore.Format.TXT,
+    val acceleration: SpeechCore.Acceleration = SpeechCore.Acceleration.AUTO)
 
 class SpeechTask(context: Context, private val request: SpeechRequest) {
     private val context = context.applicationContext
@@ -31,7 +32,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
             val text = lease.use { AudioImport.importUri(context, request.source, ::active).use { input ->
                 emit(Phase.RECOGNIZING)
                 SpeechCore.transcribe(input.file, model.model, model.tokens, request.engine,
-                    request.language, request.threads, request.format, object : SpeechCore.Callback {
+                    request.language, request.threads, request.format, request.acceleration, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }
                     })
