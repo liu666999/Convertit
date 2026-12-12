@@ -1,0 +1,65 @@
+package com.nasahacker.convertit.nativecore
+
+import android.content.Context
+import android.net.Uri
+import java.io.File
+import java.io.InterruptedIOException
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class SpeechRequest(val source: Uri, val modelId: String, val engine: SpeechCore.Engine,
+    val language: SpeechCore.Language = SpeechCore.Language.AUTO, val threads: Int = 4,
+    val format: SpeechCore.Format = SpeechCore.Format.TXT)
+
+class SpeechTask(context: Context, private val request: SpeechRequest) {
+    private val context = context.applicationContext
+    private val cancelled = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    enum class Phase { IMPORTING, RECOGNIZING, COMPLETED, CANCELLED, FAILED }
+    data class Progress(val phase: Phase, val processedMs: Long = 0)
+    fun cancel() { cancelled.set(true) }
+    private fun active() = !cancelled.get()
+    private fun checkActive() { if (!active()) throw InterruptedIOException("Recognition cancelled") }
+
+    fun run(report: (Progress) -> Unit): String {
+        check(started.compareAndSet(false, true))
+        fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms)) } }
+        try {
+            checkActive()
+            val model = SpeechModels.open(context, request.modelId, request.engine)
+            emit(Phase.IMPORTING)
+            val text = AudioImport.importUri(context, request.source, ::active).use { input ->
+                emit(Phase.RECOGNIZING)
+                SpeechCore.transcribe(input.file, model.model, model.tokens, request.engine,
+                    request.language, request.threads, request.format, object : SpeechCore.Callback {
+                        override fun keepGoing() = active()
+                        override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }
+                    })
+            }
+            checkActive()
+            emit(Phase.COMPLETED)
+            return text
+        } catch (e: Exception) {
+            emit(if (active()) Phase.FAILED else Phase.CANCELLED)
+            throw e
+        }
+    }
+
+    companion object {
+        /** Export editable text to a new document in a user-selected SAF directory. */
+        fun export(context: Context, text: String, tree: Uri, name: String, format: SpeechCore.Format): Uri {
+            require(name.isNotBlank() && '/' !in name && '\\' !in name)
+            val dir = AudioCache.newWorkspace(context)
+            try {
+                val ext = format.name.lowercase(java.util.Locale.ROOT)
+                val file = File(dir, "transcript")
+                file.writeText(text, Charsets.UTF_8)
+                val mime = when (format) {
+                    SpeechCore.Format.TXT -> "text/plain"
+                    SpeechCore.Format.SRT -> "application/x-subrip"
+                    SpeechCore.Format.VTT -> "text/vtt"
+                }
+                return AudioExport.exportToTree(context, file, tree, name.removeSuffix(".$ext") + ".$ext", mime)
+            } finally { dir.deleteRecursively() }
+        }
+    }
+}
