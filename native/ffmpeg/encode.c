@@ -73,7 +73,7 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     if (!out || !path || rate < 8000 || rate > (bits ? 655350 : 192000) || channels < 1 || channels > (bits ? 8 : 2) || bitrate < 0 || bitrate > 1000000)
         return AVERROR(EINVAL);
     *out = NULL;
-    if (bits && (format != 0 || (bits != 16 && bits != 24) || !mask || compression < 0 || compression > 8)) return AVERROR(EINVAL);
+    if (bits && (format != 0 || (bits != 8 && bits != 16 && bits != 24 && bits != 32) || !mask || compression < 0 || compression > 8)) return AVERROR(EINVAL);
     const char *mux;
     enum AVCodecID id;
     switch (format) {
@@ -98,7 +98,7 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     e->enc->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
     e->input_fmt = bits ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
     if (bits) {
-        e->enc->sample_fmt = bits == 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+        e->enc->sample_fmt = bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
         e->enc->bits_per_raw_sample = bits;
         e->enc->compression_level = compression;
         ret = av_channel_layout_from_mask(&e->enc->ch_layout, mask);
@@ -107,6 +107,7 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     if (id != AV_CODEC_ID_FLAC) e->enc->bit_rate = bitrate;
     if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     if ((ret = avcodec_open2(e->enc, codec, NULL)) < 0) goto fail;
+    if (bits && e->enc->bits_per_raw_sample != bits) { ret = AVERROR(ENOSYS); goto fail; }
     if ((ret = avcodec_parameters_from_context(e->stream->codecpar, e->enc)) < 0) goto fail;
     e->stream->time_base = e->enc->time_base;
     e->fifo = av_audio_fifo_alloc(e->enc->sample_fmt, channels, 1024);
