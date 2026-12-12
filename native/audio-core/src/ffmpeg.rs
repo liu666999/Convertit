@@ -1585,6 +1585,25 @@ pub struct ConversionEngine;
 impl ConversionEngine {
     pub fn convert(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
         mut keep_going:impl FnMut()->bool)->Result<(),ConversionError>{
+        Self::convert_direct(input,output,target,policy,&mut keep_going)
+    }
+    pub fn convert_unique(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut keep_going:impl FnMut()->bool)->Result<std::path::PathBuf,ConversionError>{
+        Self::convert_staged(input,output,target,policy,true,&mut keep_going)
+    }
+    fn convert_staged(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,unique:bool,
+        keep_going:&mut impl FnMut()->bool)->Result<std::path::PathBuf,ConversionError>{
+        let io=|e|ConversionError::Audio(WavError::Io(e));
+        if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
+        let stage=OutputStage::new(output).map_err(io)?;
+        let temp=stage.0.join(output.file_name().ok_or(ConversionError::Audio(WavError::InvalidArgument))?);
+        Self::convert_direct(input,&temp,target,policy,&mut *keep_going)?;
+        if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
+        if unique{publish_unique_output(&temp,output).map_err(io)}
+        else{std::fs::hard_link(&temp,output).map_err(io)?;Ok(output.to_path_buf())}
+    }
+    fn convert_direct(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut keep_going:impl FnMut()->bool)->Result<(),ConversionError>{
         if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
         use std::io::Read;
         let mut file=std::fs::File::open(input).map_err(|e|ConversionError::Audio(WavError::Io(e)))?;
@@ -1601,7 +1620,7 @@ impl ConversionEngine {
                 crate::silk::decode_wav_cancelable(std::io::BufReader::new(source),std::io::BufWriter::new(dest),&mut keep_going)
                     .map_err(|e|ConversionError::Audio(if e.kind()==std::io::ErrorKind::Interrupted{WavError::Decode(DecodeError::Interrupted)}else{WavError::Io(e)}))?;
                 let path=wav.to_str().ok_or(ConversionError::Audio(WavError::InvalidArgument))?;
-                return Self::convert(path,output,target,policy,keep_going);
+                return Self::convert_direct(path,output,target,policy,keep_going);
             }
             #[cfg(not(feature="silk"))]
             return Err(ConversionError::Audio(WavError::InvalidArgument));
@@ -2099,3 +2118,23 @@ mod unique_output_tests{
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+struct OutputStage(std::path::PathBuf);
+impl OutputStage{
+    fn new(output:&std::path::Path)->std::io::Result<Self>{
+        let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        for _ in 0..128{
+            let id=NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            let path=parent.join(format!(".convertit-output-{}-{id}",std::process::id()));
+            let mut builder=std::fs::DirBuilder::new();
+            #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+            match builder.create(&path){
+                Ok(())=>return Ok(Self(path)),
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>return Err(e),
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists,"output staging directory unavailable"))
+    }
+}
+impl Drop for OutputStage{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
