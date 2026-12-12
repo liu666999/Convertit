@@ -204,6 +204,7 @@ pub struct ConversionOptions {
 
 #[derive(Debug)]
 pub enum WavError {
+    InsufficientSpace { required: u64, available: u64 },
     InvalidArgument,
     TooLarge,
     Decode(DecodeError),
@@ -439,9 +440,12 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
     if !(8000..=768000).contains(&rate) || !(1..=8).contains(&channels) {
         return Err(WavError::InvalidArgument);
     }
+    let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let estimate = source.audio.duration_us.and_then(|us| estimate_layout_duration(us, rate, layout, depth));
+    check_space(parent, estimate.unwrap_or(128))?;
     let dither = match dither {
         Dither::Auto { seed } if !depth.float() => {
-            let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
             resolve_dither(&source, rate, layout, depth, seed)
         }
         Dither::Auto { .. } => Dither::Off,
@@ -452,6 +456,7 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
         let mut w = BufWriter::new(file);
         w.write_all(&precision_layout_header(rate, layout, depth, 0)).map_err(WavError::Io)?;
         let mut size = 0u64;
+        let mut next_check = 0u64;
         let mut error = None;
         let mut bytes = Vec::with_capacity(32768);
         let mut noise = match dither { Dither::Tpdf { seed } if !depth.float() => Some(Noise(if seed == 0 { 1 } else { seed })), _ => None };
@@ -466,6 +471,10 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
                 let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX-128) else {
                     error = Some(WavError::TooLarge); return false;
                 };
+                if size >= next_check {
+                    if let Err(e) = check_space(parent, bytes.len() as u64 + 128) { error = Some(e); return false; }
+                    next_check = size.saturating_add(1024 * 1024);
+                }
                 if let Err(e) = w.write_all(&bytes) { error = Some(WavError::Io(e)); return false; }
                 size = next;
             }
@@ -687,5 +696,36 @@ mod auto_dither_tests {
         assert_eq!(resolve_dither(&source,44100,layout,WavDepth::F32,42),Dither::Off);
         let unknown = SourceInfo {depth:None,source_bits:None,..source};
         assert_eq!(resolve_dither(&unknown,48000,layout,WavDepth::I16,42),Dither::Tpdf{seed:42});
+    }
+}
+
+pub fn estimate_layout_duration(us: u64, rate: u32, layout: ChannelLayout, depth: WavDepth) -> Option<u64> {
+    ChannelLayout::from_mask(u64::from(layout.mask))?;
+    if !(8000..=768000).contains(&rate) { return None; }
+    let frames = u64::try_from((u128::from(us)*u128::from(rate)+999999)/1000000).ok()?;
+    let data = frames.checked_mul(u64::from(layout.channels()) * u64::from(depth.bits()/8))?;
+    data.checked_add(data & 1)?.checked_add(precision_layout_header(rate,layout,depth,0).len() as u64)
+}
+#[cfg(unix)]
+fn check_space(path: &std::path::Path, required: u64) -> Result<(), WavError> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" { fn convertit_available_bytes(path: *const c_char, available: *mut u64) -> i32; }
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| WavError::InvalidArgument)?;
+    let mut available = 0;
+    let status = unsafe { convertit_available_bytes(path.as_ptr(), &mut available) };
+    if status != 0 { return Err(WavError::Io(std::io::Error::from_raw_os_error(status))); }
+    if available < required { return Err(WavError::InsufficientSpace {required,available}); }
+    Ok(())
+}
+#[cfg(not(unix))]
+fn check_space(_: &std::path::Path, _: u64) -> Result<(), WavError> { Ok(()) }
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+    #[test]
+    fn estimate_duration_and_custom_header() {
+        let layout = ChannelLayout::from_mask(0x30).unwrap();
+        assert_eq!(estimate_layout_duration(1000000,48000,layout,WavDepth::I24),Some(288104));
+        assert_eq!(estimate_layout_duration(u64::MAX,768000,ChannelLayout::standard(8).unwrap(),WavDepth::F64),None);
     }
 }
