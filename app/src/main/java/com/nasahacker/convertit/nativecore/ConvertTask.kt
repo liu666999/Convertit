@@ -18,7 +18,8 @@ data class ConvertRequest(
     val bitrate: Int = 192,
     val compression: Int = 5,
     val destinationTree: Uri? = null,
-    val options: AudioCore.ConvertOptions = AudioCore.ConvertOptions()
+    val options: AudioCore.ConvertOptions = AudioCore.ConvertOptions(),
+    val coverUri: Uri? = null
 )
 
 class ConvertTask(context: Context, request: ConvertRequest) {
@@ -61,10 +62,29 @@ class ConvertTask(context: Context, request: ConvertRequest) {
                 AudioCore.MergeFormat.OPUS -> "opus" to "audio/ogg"
             }
             val name = request.name.removeSuffix(".$extension") + ".$extension"
+            val cover = request.coverUri?.let { uri ->
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = ByteArray(65536)
+                    val output = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        checkActive()
+                        val n = stream.read(buffer)
+                        if (n < 0) break
+                        require(output.size() + n <= 16 * 1024 * 1024) { "封面超过16 MiB" }
+                        output.write(buffer,0,n)
+                    }
+                    output.toByteArray()
+                } ?: error("无法读取封面")
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+                val codec = when (bounds.outMimeType) { "image/jpeg" -> "mjpeg"; "image/png" -> "png"; else -> error("仅支持JPEG或PNG封面") }
+                require(bounds.outWidth > 0 && bounds.outHeight > 0)
+                AudioCore.Cover(bytes,codec,bounds.outWidth,bounds.outHeight)
+            }
             emit(Phase.CONVERTING)
             val result = AudioCore.convert(imported.single().file, File(dir, name),
                 request.rate, request.channels, request.depth,
-                request.format, request.bitrate, request.compression, request.options,
+                request.format, request.bitrate, request.compression, request.options.copy(cover = cover ?: request.options.cover),
                 object : AudioCore.ConcatenationCallback {
                     override fun keepGoing() = active()
                     override fun onProgress(percent: Int) {

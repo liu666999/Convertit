@@ -75,6 +75,16 @@ class ToolsActivity : ComponentActivity() {
         var aacQuality by remember { mutableStateOf(0) }
         var metadata by remember { mutableStateOf(false) }
         var covers by remember { mutableStateOf(false) }
+        val tags = remember { mutableStateMapOf<String,String>() }
+        var coverUri by remember { mutableStateOf<Uri?>(null) }
+        var info by remember { mutableStateOf<String?>(null) }
+        var inspecting by remember { mutableStateOf(false) }
+        val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                runCatching { contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                coverUri = uri
+            }
+        }
         var advanced by remember { mutableStateOf(false) }
         val valid = (!converting || format != AudioCore.MergeFormat.MP3 || mp3Mode != AudioCore.Mp3Mode.VBR || (vbr.toIntOrNull() ?: -1) in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
             ((converting && channels == "0") || (channels.toIntOrNull() ?: 0) in 1..8) &&
@@ -100,6 +110,16 @@ class ToolsActivity : ComponentActivity() {
                 itemsIndexed(sources) { index, uri ->
                     Row {
                         Text(uri.lastPathSegment ?: uri.toString(), Modifier.weight(1f), maxLines = 2)
+                        TextButton(enabled = !inspecting, onClick = {
+                            inspecting = true
+                            scope.launch {
+                                try { info = withContext(Dispatchers.IO) {
+                                    AudioImport.importUri(applicationContext,uri).use { AudioCore.inspect(it.file) }
+                                } } catch (e: Exception) { info = e.message ?: "读取失败" }
+                                catch (_: LinkageError) { info = "原生库不可用" }
+                                finally { inspecting = false }
+                            }
+                        }) { Text("属性") }
                         TextButton(enabled = task == null && index > 0, onClick = {
                             val item = sources.removeAt(index); sources.add(index - 1, item)
                         }) { Text("上移") }
@@ -107,6 +127,9 @@ class ToolsActivity : ComponentActivity() {
                     }
                 }
             }
+            if (info != null) AlertDialog(onDismissRequest = { info = null },title = { Text("音频属性") },
+                text = { Text(info.orEmpty(),Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) },
+                confirmButton = { TextButton(onClick = { info = null }) { Text("关闭") } })
             OutlinedTextField(name, { name = it }, label = { Text("输出文件名") }, enabled = task == null)
             Box {
                 OutlinedButton(onClick = { expanded = true }, enabled = task == null) { Text(format.name) }
@@ -148,7 +171,13 @@ class ToolsActivity : ComponentActivity() {
                             }
                             Row { Checkbox(metadata, { metadata = it }); Text("保留元数据") }
                             Row { Checkbox(covers, { covers = it }); Text("保留封面") }
-                            Text("部分输出格式不支持所有标签或封面，编码器会校验。")
+                            Text("标签编辑（留空不修改）")
+                            listOf("title" to "标题","artist" to "艺术家","album" to "专辑","album_artist" to "专辑艺术家","date" to "日期","track" to "曲序","genre" to "流派","comment" to "备注").forEach { (key,label) ->
+                                OutlinedTextField(tags[key].orEmpty(),{ tags[key] = it },label = { Text(label) })
+                            }
+                            OutlinedButton(onClick = { coverPicker.launch(arrayOf("image/jpeg","image/png")) }) { Text(if (coverUri == null) "替换封面" else "已选择新封面") }
+                            if (coverUri != null) TextButton(onClick = { coverUri = null }) { Text("取消替换") }
+                            Text("新封面覆盖保留选项。批量转换应用同一组标签。部分格式不支持所有标签或封面。")
                         }
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
@@ -159,7 +188,7 @@ class ToolsActivity : ComponentActivity() {
                     if (converting) {
                         sources.toList().forEachIndexed { index, uri ->
                             val outputName = if (sources.size == 1) name else "$name-${index+1}"
-                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination,AudioCore.ConvertOptions(quality,mp3Mode,vbr.toIntOrNull() ?: 2,metadata,covers,if (format in listOf(AudioCore.MergeFormat.AAC,AudioCore.MergeFormat.M4A)) aacQuality else 0)))
+                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination,AudioCore.ConvertOptions(quality,mp3Mode,vbr.toIntOrNull() ?: 2,metadata,covers,if (format in listOf(AudioCore.MergeFormat.AAC,AudioCore.MergeFormat.M4A)) aacQuality else 0,tags.filterValues { it.isNotBlank() }.toMap()),coverUri))
                             TaskCenter.submit(kind,outputName,job::cancel) { report ->
                                 TaskCenter.Output(job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }.toString())
                             }
