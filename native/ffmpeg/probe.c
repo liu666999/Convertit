@@ -100,3 +100,27 @@ done:
     avformat_close_input(&ctx);
     return ret;
 }
+
+typedef int (*cover_sink)(void *, const uint8_t *, int, const char *, int, int);
+int convertit_read_covers(const char *path, cover_sink sink, void *opaque) {
+    if (!path || !sink) return AVERROR(EINVAL);
+    AVFormatContext *ctx = NULL;
+    int ret = avformat_open_input(&ctx,path,NULL,NULL);
+    if (ret < 0) return ret;
+    ret = avformat_find_stream_info(ctx,NULL);
+    if (ret < 0) goto done;
+    for (unsigned i=0; i<ctx->nb_streams; ++i) {
+        AVStream *st=ctx->streams[i];
+        if (!(st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+        AVPacket *pic=&st->attached_pic;
+        if (!pic->data || pic->size<=0) continue;
+        const char *codec=avcodec_get_name(st->codecpar->codec_id);
+        if (sink(opaque,pic->data,pic->size,codec,st->codecpar->width,st->codecpar->height)) {
+            ret=AVERROR_EXIT; goto done;
+        }
+    }
+    ret=0;
+done:
+    avformat_close_input(&ctx);
+    return ret;
+}
