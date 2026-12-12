@@ -7,7 +7,6 @@ import android.provider.OpenableColumns
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.util.UUID
 
 /** Blocking operations; call from an IO worker. */
 object AudioImport {
@@ -28,11 +27,7 @@ object AudioImport {
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             ?.takeIf { it.isNotBlank() } ?: "audio"
         val mime = resolver.getType(uri)
-        val root = File(context.cacheDir, "audio-import")
-        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory)
-            throw IOException("Cannot create import root")
-        val directory = File(root, UUID.randomUUID().toString())
-        if (!directory.mkdir()) throw IOException("Cannot reserve import directory")
+        val directory = AudioCache.newWorkspace(context)
         val extension = name.substringAfterLast('.', "").takeIf {
             it.matches(Regex("[A-Za-z0-9]{1,12}"))
         }
