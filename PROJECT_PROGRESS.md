@@ -48,3 +48,18 @@ All items pending verification; existing functionality is not counted as verifie
 
 ## Known blockers
 Legacy FFmpeg dependency availability, native licensing, supported SDK/toolchain versions and actual WeChat/QQ test fixtures remain unverified. Do not publish or mark features complete until applicable checks pass.
+
+
+## Implementation checkpoint (2026-12-12)
+Status labels: implemented = source committed, not necessarily tested; verified = observed successful applicable test.
+- Implemented: content-based SILK/AMR detection, SILK SDK streaming WAV decode, FFmpeg probe/decode, Float64 PCM, LAME MP3 CBR/VBR/ABR, WAV six depths and RF64, FLAC capability checks, AAC/M4A and Ogg/Opus encoding.
+- Implemented: sample-rate and channel-layout options, resampling quality, TPDF/automatic dither, WAV size estimation and storage checks.
+- Implemented: metadata/cover reading and format-specific writing, metadata policies, unified conversion engine, progress/cancellation, task manager, batch queue, retry and staged unique output.
+- Implemented but not connected to UI: Kotlin URI import/export, session cache and SQLite conversion history.
+- Tests committed: WAV six-depth, FLAC integer-depth, MP3 rate-mode, AAC/M4A and Ogg/Opus roundtrips. Results pending; Ogg/Opus tests currently permit explicit unsupported capability.
+- Previously verified: host SILK tests and three-ABI native build before Xiph integration (run 48930289130). This does not establish full runtime coverage or 16 KB compatibility.
+- Latest dependency integration: libogg 1.3.5, libvorbis 1.3.7, libopus 1.5.2, explicit encoder selection. Build/test pending.
+- Current CI: Android host SILK checks passed (48931495145); full host tests (48931495092) and native build (48931495132) in progress at checkpoint.
+- APK build remains manual by agreement. Legacy MobileFFmpeg dependency replacement in application layer remains incomplete.
+- Next gate: allow current CI to finish, inspect logs and fix failures; require Ogg/Opus encoding, add actual SILK/AMR fixtures and metadata tests, expose unified engine through JNI, migrate existing app callers, then Compose/M3 Expressive and APK/device validation.
+- Outstanding: enforce dependency checksum verification, ELF 16 KB alignment checks, licensing review, original feature parity and real-device tests. No release readiness claim.
