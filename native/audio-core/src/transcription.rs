@@ -257,13 +257,14 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
         if preference==1 || preference==2 {return Err("QNN runtime unavailable".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
+        let mut selected=4i32;
         let mut backend:Box<dyn Recognizer>=match engine{
             #[cfg(feature="whisper")]
             0=>{
                 #[cfg(feature="whisper-vulkan")]
                 let context=if preference==0 || preference==3 {
                     match whisper::Context::open_vulkan(&model,0) {
-                        Ok(c)=>Ok(c),
+                        Ok(c)=>{selected=3;Ok(c)},
                         Err(_) if preference==0=>whisper::Context::open(&model),
                         Err(e)=>Err(e),
                     }
@@ -276,6 +277,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             1=>Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?),
             _=>return Err("Backend unavailable".into()),
         };
+        env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
         let shared=std::cell::RefCell::new(&mut env);
         let segments=recognize_file(&input,backend.as_mut(),language,threads as u32,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),

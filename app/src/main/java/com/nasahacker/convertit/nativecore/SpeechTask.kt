@@ -15,25 +15,38 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
     private val context = context.applicationContext
     private val cancelled = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
-    enum class Phase { IMPORTING, RECOGNIZING, COMPLETED, CANCELLED, FAILED }
-    data class Progress(val phase: Phase, val processedMs: Long = 0)
+    enum class Phase { IMPORTING, DECODING, RECOGNIZING, COMPLETED, CANCELLED, FAILED }
+    data class Progress(val phase: Phase, val processedMs: Long = 0, val backend: SpeechCore.Acceleration? = null)
     fun cancel() { cancelled.set(true) }
     private fun active() = !cancelled.get()
     private fun checkActive() { if (!active()) throw InterruptedIOException("Recognition cancelled") }
 
     fun run(report: (Progress) -> Unit): String {
         check(started.compareAndSet(false, true))
-        fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms)) } }
+        var backend: SpeechCore.Acceleration? = null
+        fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms, backend)) } }
         try {
             checkActive()
             val lease = SpeechModels.acquire(context, request.modelId, request.engine)
             val model = lease.installed
             emit(Phase.IMPORTING)
             val text = lease.use { AudioImport.importUri(context, request.source, ::active).use { input ->
+                val codec = input.file.inputStream().use { AudioCore.detect(it) }
+                val source = if (codec in setOf(AudioCore.Codec.SILK, AudioCore.Codec.TENCENT_SILK)) {
+                    emit(Phase.DECODING)
+                    AudioCore.convert(input.file, File(input.file.parentFile, "speech-decoded.wav"),
+                        16000, 1, 16, AudioCore.MergeFormat.WAV, 128, 5,
+                        callback = object : AudioCore.ConcatenationCallback {
+                            override fun keepGoing() = active()
+                            override fun onProgress(percent: Int) { emit(Phase.DECODING) }
+                        })
+                } else input.file
+                checkActive()
                 emit(Phase.RECOGNIZING)
-                SpeechCore.transcribe(input.file, model.model, model.tokens, request.engine,
+                SpeechCore.transcribe(source, model.model, model.tokens, request.engine,
                     request.language, request.threads, request.format, request.acceleration, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
+                        override fun onBackend(id: Int) { backend = SpeechCore.Acceleration.values().getOrNull(id); emit(Phase.RECOGNIZING) }
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }
                     })
             }

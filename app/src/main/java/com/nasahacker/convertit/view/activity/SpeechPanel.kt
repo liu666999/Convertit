@@ -56,7 +56,7 @@ internal fun SpeechPanel() {
             } catch (e: Exception) { status = e.message ?: "读取失败" }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) source = it }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) { runCatching { context.contentResolver.takePersistableUriPermission(it, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }; source = it } }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             val snapshot = result
@@ -91,7 +91,7 @@ internal fun SpeechPanel() {
                 val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
-                    val text = job.run { p -> report(p.phase.name + " " + p.processedMs / 1000 + "s") }
+                    val text = job.run { p -> report(p.phase.name + " " + p.processedMs / 1000 + "s" + (p.backend?.let { " · 初始化路径 $it" } ?: "")) }
                     TaskCenter.Output(text, selectedFormat)
                 }
             }) { Text("开始识别") }

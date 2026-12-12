@@ -19,6 +19,7 @@ object SpeechCore {
     interface Callback {
         fun keepGoing(): Boolean
         fun onProgress(processedMs: Long)
+        fun onBackend(backend: Int) {}
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,

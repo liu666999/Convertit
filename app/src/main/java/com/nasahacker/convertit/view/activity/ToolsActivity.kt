@@ -62,7 +62,7 @@ class ToolsActivity : ComponentActivity() {
         val sources = remember { mutableStateListOf<Uri>() }
         var format by remember { mutableStateOf(AudioCore.MergeFormat.WAV) }
         var expanded by remember { mutableStateOf(false) }
-        var name by remember { mutableStateOf("merged") }
+        var name by remember { mutableStateOf(if (converting) "converted" else "merged") }
         var rate by remember { mutableStateOf("48000") }
         var channels by remember { mutableStateOf("2") }
         var depth by remember { mutableStateOf("24") }
@@ -76,7 +76,7 @@ class ToolsActivity : ComponentActivity() {
         var metadata by remember { mutableStateOf(false) }
         var covers by remember { mutableStateOf(false) }
         var advanced by remember { mutableStateOf(false) }
-        val valid = (!converting || mp3Mode != AudioCore.Mp3Mode.VBR || (vbr.toIntOrNull() ?: -1) in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
+        val valid = (!converting || format != AudioCore.MergeFormat.MP3 || mp3Mode != AudioCore.Mp3Mode.VBR || (vbr.toIntOrNull() ?: -1) in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
             ((converting && channels == "0") || (channels.toIntOrNull() ?: 0) in 1..8) &&
             (depth.toIntOrNull() in listOf(16,24,32,132,164) || (converting && depth == "0" && format in listOf(AudioCore.MergeFormat.WAV,AudioCore.MergeFormat.FLAC))) &&
             (gap.toIntOrNull() ?: -1) in 0..60000 &&
@@ -91,8 +91,8 @@ class ToolsActivity : ComponentActivity() {
         var destination by remember { mutableStateOf<Uri?>(null) }
         val scope = rememberCoroutineScope()
 
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { sources.addAll(it) }
-        val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { destination = it }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { uri -> runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; if (uri !in sources) sources.add(uri) } }
+        val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }; destination = uri }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (converting) TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("旧版转换") }
             Button(onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }, enabled = task == null) { Text("添加音频") }
