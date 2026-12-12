@@ -484,3 +484,60 @@ mod dither_tests {
         assert_eq!(estimate_wav_bytes(1, 1, WavDepth::U8), Some(82));
     }
 }
+
+extern "C" {
+    fn convertit_probe_extended(path: *const c_char, rate: *mut i32, channels: *mut i32,
+        duration: *mut i64, bits: *mut i32, kind: *mut i32) -> i32;
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceInfo {
+    pub audio: AudioInfo,
+    pub depth: Option<WavDepth>,
+    pub source_bits: Option<u32>,
+}
+pub fn probe_source(path: &str) -> Result<SourceInfo, i32> {
+    let path = CString::new(path).map_err(|_| -22)?;
+    let (mut rate, mut channels, mut duration, mut bits, mut kind) = (0,0,-1,0,0);
+    let ret = unsafe { convertit_probe_extended(path.as_ptr(), &mut rate, &mut channels,
+        &mut duration, &mut bits, &mut kind) };
+    if ret < 0 { return Err(ret); }
+    if rate <= 0 || channels <= 0 { return Err(-22); }
+    let depth = match (kind,bits) {
+        (1,8)=>Some(WavDepth::U8), (1,16)=>Some(WavDepth::I16),
+        (1,24)=>Some(WavDepth::I24), (1,32)=>Some(WavDepth::I32),
+        (2,32)=>Some(WavDepth::F32), (2,64)=>Some(WavDepth::F64), _=>None
+    };
+    Ok(SourceInfo { audio: AudioInfo { sample_rate: rate as u32, channels: channels as u32,
+        duration_us: u64::try_from(duration).ok() }, depth,
+        source_bits: if bits > 0 {Some(bits as u32)} else {None} })
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WavOptions {
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u32>,
+    pub depth: Option<WavDepth>,
+}
+impl WavOptions {
+    pub fn resolve(self, source: &SourceInfo) -> Result<(u32,u32,WavDepth), WavError> {
+        let rate = self.sample_rate.unwrap_or(source.audio.sample_rate);
+        let channels = self.channels.unwrap_or(source.audio.channels);
+        let depth = self.depth.or(source.depth).ok_or(WavError::InvalidArgument)?;
+        if !(8000..=768000).contains(&rate) || !(1..=2).contains(&channels) {
+            return Err(WavError::InvalidArgument);
+        }
+        Ok((rate,channels,depth))
+    }
+}
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+    #[test]
+    fn preserve_known_source() {
+        let source = SourceInfo { audio: AudioInfo {sample_rate:96000,channels:2,duration_us:None},
+            depth:Some(WavDepth::F64),source_bits:Some(64) };
+        let options = WavOptions {sample_rate:None,channels:None,depth:None};
+        assert_eq!(options.resolve(&source).unwrap(),(96000,2,WavDepth::F64));
+        let unknown = SourceInfo {depth:None,source_bits:None,..source};
+        assert!(options.resolve(&unknown).is_err());
+    }
+}
