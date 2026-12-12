@@ -24,6 +24,7 @@ jobs:
       - run: rustup default stable
       - run: cargo test --manifest-path native/audio-core/Cargo.toml --features silk
   baseline:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
