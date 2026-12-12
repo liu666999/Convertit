@@ -3,13 +3,15 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
 
-int convertit_probe_audio(const char *path, int32_t *sample_rate,
-                          int32_t *channels, int64_t *duration_us) {
-    if (!path || !sample_rate || !channels || !duration_us)
+int convertit_probe_extended(const char *path, int32_t *sample_rate,
+                          int32_t *channels, int64_t *duration_us, int32_t *bits, int32_t *kind) {
+    if (!path || !sample_rate || !channels || !duration_us || !bits || !kind)
         return AVERROR(EINVAL);
     *sample_rate = 0;
     *channels = 0;
     *duration_us = -1;
+    *bits = 0;
+    *kind = 0;
     AVFormatContext *ctx = NULL;
     int ret = avformat_open_input(&ctx, path, NULL, NULL);
     if (ret < 0) return ret;
@@ -20,6 +22,19 @@ int convertit_probe_audio(const char *path, int32_t *sample_rate,
     AVStream *stream = ctx->streams[ret];
     *sample_rate = stream->codecpar->sample_rate;
     *channels = stream->codecpar->ch_layout.nb_channels;
+    AVCodecParameters *p = stream->codecpar;
+    switch (p->codec_id) {
+        case AV_CODEC_ID_PCM_U8: case AV_CODEC_ID_PCM_S8: *bits = 8; *kind = 1; break;
+        case AV_CODEC_ID_PCM_S16LE: case AV_CODEC_ID_PCM_S16BE: *bits = 16; *kind = 1; break;
+        case AV_CODEC_ID_PCM_S24LE: case AV_CODEC_ID_PCM_S24BE: *bits = 24; *kind = 1; break;
+        case AV_CODEC_ID_PCM_S32LE: case AV_CODEC_ID_PCM_S32BE: *bits = 32; *kind = 1; break;
+        case AV_CODEC_ID_PCM_F32LE: case AV_CODEC_ID_PCM_F32BE: *bits = 32; *kind = 2; break;
+        case AV_CODEC_ID_PCM_F64LE: case AV_CODEC_ID_PCM_F64BE: *bits = 64; *kind = 2; break;
+        case AV_CODEC_ID_FLAC: case AV_CODEC_ID_ALAC:
+            if (p->bits_per_raw_sample > 0) { *bits = p->bits_per_raw_sample; *kind = 1; }
+            break;
+        default: break;
+    }
     if (stream->duration != AV_NOPTS_VALUE)
         *duration_us = av_rescale_q(stream->duration, stream->time_base, AV_TIME_BASE_Q);
     else if (ctx->duration != AV_NOPTS_VALUE)
@@ -28,4 +43,10 @@ int convertit_probe_audio(const char *path, int32_t *sample_rate,
 done:
     avformat_close_input(&ctx);
     return ret;
+}
+
+int convertit_probe_audio(const char *path, int32_t *sample_rate,
+                          int32_t *channels, int64_t *duration_us) {
+    int32_t bits, kind;
+    return convertit_probe_extended(path, sample_rate, channels, duration_us, &bits, &kind);
 }
