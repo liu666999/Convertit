@@ -1394,3 +1394,53 @@ pub fn encode_m4a_preserving_metadata(input:&str,output:&std::path::Path,options
     let covers=read_covers(input).map_err(WavError::Decode)?;
     encode_lossy_with_covers(input,output,options,control,&tags,&covers,keep_going)
 }
+
+pub fn encode_aac_with_metadata(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,
+    tags:&[MetadataTag],covers:&[CoverArt],mut keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    use std::io::{Read,Write};
+    if options.format!=OutputFormat::Aac{return Err(WavError::InvalidArgument);}
+    let id3=id3v24::build(tags,covers).map_err(|_|WavError::InvalidArgument)?;
+    if id3.is_empty(){return encode_lossy_mode(input,output,options,control,keep_going);}
+    let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    // Private staging directory; never overwrite an existing destination.
+    let mut stage=None;
+    for i in 0..128 {
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let p=parent.join(format!(".convertit-aac-{}-{}-{}",std::process::id(),nonce,i));
+        match std::fs::create_dir(&p){
+            Ok(())=>{stage=Some(p);break;},
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+            Err(e)=>return Err(WavError::Io(e)),
+        }
+    }
+    let stage=stage.ok_or(WavError::InvalidArgument)?;
+    struct Stage(std::path::PathBuf);
+    impl Drop for Stage{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let stage=Stage(stage);
+    let raw=stage.0.join("audio.aac");
+    encode_lossy_mode(input,&raw,options,control,&mut keep_going)?;
+    let mut src=std::fs::File::open(&raw).map_err(WavError::Io)?;
+    let required=src.metadata().map_err(WavError::Io)?.len().checked_add(id3.len() as u64).ok_or(WavError::TooLarge)?;
+    check_space(parent,required)?;
+    let mut dst=std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?;
+    let result=(||{
+        dst.write_all(&id3).map_err(WavError::Io)?;
+        let mut buf=vec![0u8;65536];
+        loop{
+            if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+            let n=src.read(&mut buf).map_err(WavError::Io)?;
+            if n==0{break;}
+            dst.write_all(&buf[..n]).map_err(WavError::Io)?;
+        }
+        dst.flush().map_err(WavError::Io)
+    })();
+    drop(dst);
+    if result.is_err(){let _=std::fs::remove_file(output);}
+    result
+}
+pub fn encode_aac_preserving_metadata(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,
+    keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let tags=read_metadata(input).map_err(WavError::Decode)?;
+    let covers=read_covers(input).map_err(WavError::Decode)?;
+    encode_aac_with_metadata(input,output,options,control,&tags,&covers,keep_going)
+}
