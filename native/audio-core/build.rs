@@ -23,9 +23,16 @@ fn main() {
     if env::var_os("CARGO_FEATURE_WHISPER").is_some() {
         let prefix=PathBuf::from(env::var_os("WHISPER_PREFIX").expect("Set WHISPER_PREFIX to target-specific whisper.cpp installation"));
         println!("cargo:rerun-if-changed=whisper_bridge.cpp");
-        cc::Build::new().cpp(true).std("c++17").include(prefix.join("include")).file("whisper_bridge.cpp").compile("convertit_whisper_bridge");
+        let mut bridge=cc::Build::new();
+        bridge.cpp(true).std("c++17").include(prefix.join("include")).file("whisper_bridge.cpp");
+        let vulkan=env::var_os("CARGO_FEATURE_WHISPER_VULKAN").is_some();
+        if vulkan {bridge.define("CONVERTIT_VULKAN",None);}
+        bridge.compile("convertit_whisper_bridge");
         println!("cargo:rustc-link-search=native={}",prefix.join("lib").display());
-        for lib in ["whisper","ggml","ggml-cpu","ggml-base"] {println!("cargo:rustc-link-lib=static={lib}");}
+        for lib in ["whisper","ggml","ggml-cpu"] {println!("cargo:rustc-link-lib=static={lib}");}
+        if vulkan {println!("cargo:rustc-link-lib=static=ggml-vulkan");}
+        println!("cargo:rustc-link-lib=static=ggml-base");
+        if vulkan {println!("cargo:rustc-link-lib=vulkan");}
         println!("cargo:rustc-link-lib=m");
     }
     println!("cargo:rerun-if-env-changed=SHERPA_PREFIX");

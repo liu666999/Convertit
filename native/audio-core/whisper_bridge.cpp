@@ -1,5 +1,8 @@
 #include "whisper.h"
 #include <cstdint>
+#ifdef CONVERTIT_VULKAN
+#include "ggml-vulkan.h"
+#endif
 extern "C" {
 typedef int (*segment_sink)(void *, int64_t, int64_t, const char *);
 typedef int (*cancel_sink)(void *);
@@ -8,11 +11,21 @@ static bool should_abort(void *p) {
     auto *s=static_cast<cancel_state *>(p);
     return s->callback && s->callback(s->opaque)!=0;
 }
-void *convertit_whisper_open(const char *model) {
+int convertit_whisper_vulkan_devices() {
+#ifdef CONVERTIT_VULKAN
+    return ggml_backend_vk_get_device_count();
+#else
+    return 0;
+#endif
+}
+void *convertit_whisper_open_device(const char *model,int device) {
+    if(device < -1 || (device >= 0 && device >= convertit_whisper_vulkan_devices())) return nullptr;
     auto params=whisper_context_default_params();
-    params.use_gpu=false;
+    params.use_gpu=device>=0;
+    if(device>=0)params.gpu_device=device;
     return whisper_init_from_file_with_params(model,params);
 }
+void *convertit_whisper_open(const char *model) {return convertit_whisper_open_device(model,-1);}
 void convertit_whisper_close(void *ctx) { if(ctx) whisper_free(static_cast<whisper_context *>(ctx)); }
 int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *language,int threads,
     segment_sink sink,cancel_sink cancel,void *opaque) {

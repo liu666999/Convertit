@@ -4,6 +4,8 @@ use std::ffi::{c_char,c_void,CString,CStr};
 use std::ptr::NonNull;
 extern "C" {
     fn convertit_whisper_open(model:*const c_char)->*mut c_void;
+    fn convertit_whisper_vulkan_devices()->i32;
+    fn convertit_whisper_open_device(model:*const c_char,device:i32)->*mut c_void;
     fn convertit_whisper_close(ctx:*mut c_void);
     fn convertit_whisper_run(ctx:*mut c_void,pcm:*const f32,count:i32,language:*const c_char,threads:i32,
         sink:extern "C" fn(*mut c_void,i64,i64,*const c_char)->i32,
@@ -32,7 +34,13 @@ extern "C" fn collect(p:*mut c_void,start:i64,end:i64,text:*const c_char)->i32{
     }));
     if matches!(result,Ok(Some(()))){0}else{s.error=Some(Error::InvalidSegment);1}
 }
+pub fn vulkan_device_count()->u32{unsafe{convertit_whisper_vulkan_devices()}.max(0) as u32}
 impl Context{
+    pub fn open_vulkan(model:&str,device:u32)->Result<Self,Error>{
+        if device>=vulkan_device_count(){return Err(Error::InvalidArgument);}
+        let path=CString::new(model).map_err(|_|Error::InvalidArgument)?;
+        NonNull::new(unsafe{convertit_whisper_open_device(path.as_ptr(),device as i32)}).map(Self).ok_or(Error::ModelLoad)
+    }
     pub fn open(model:&str)->Result<Self,Error>{
         let path=CString::new(model).map_err(|_|Error::InvalidArgument)?;
         NonNull::new(unsafe{convertit_whisper_open(path.as_ptr())}).map(Self).ok_or(Error::ModelLoad)
