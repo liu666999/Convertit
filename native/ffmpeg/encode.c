@@ -69,7 +69,7 @@ void convertit_encoder_free(Encoder *e) {
     av_free(e);
 }
 
-static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression) {
+static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating) {
     if (!out || !path || rate < 8000 || rate > (bits ? 655350 : 192000) || channels < 1 || channels > (bits ? 8 : 2) || bitrate < 0 || bitrate > 1000000)
         return AVERROR(EINVAL);
     *out = NULL;
@@ -96,7 +96,7 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     e->enc->sample_rate = rate;
     e->enc->time_base = (AVRational){1, rate};
     e->enc->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
-    e->input_fmt = bits ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
+    e->input_fmt = floating ? AV_SAMPLE_FMT_DBL : (bits ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16);
     if (bits) {
         e->enc->sample_fmt = bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
         e->enc->bits_per_raw_sample = bits;
@@ -157,10 +157,10 @@ int convertit_encoder_finish(Encoder *e) {
 }
 
 int convertit_encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0);
 }
 int convertit_flac_open(Encoder **out, const char *path, int rate, int channels, int bits, uint64_t mask, int compression) {
-    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression);
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0);
 }
 int convertit_encoder_write(Encoder *e, const int16_t *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_S16) return AVERROR(EINVAL);
@@ -219,4 +219,13 @@ int convertit_lossy_capability(int format, int rate, int channels, int bitrate) 
     int ret = avcodec_open2(ctx,codec,NULL);
     avcodec_free_context(&ctx);
     return ret;
+}
+
+int convertit_lossy_open_f64(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
+    if (format < 1 || format > 4 || bitrate <= 0) return AVERROR(EINVAL);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1);
+}
+int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
+    if (!e || e->input_fmt != AV_SAMPLE_FMT_DBL) return AVERROR(EINVAL);
+    return encoder_write(e,pcm,frames);
 }
