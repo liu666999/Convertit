@@ -1288,3 +1288,51 @@ mod native_tag_tests {
         assert!(NativeTags::new(&[t]).is_err());
     }
 }
+
+pub mod picture_block {
+    use super::CoverArt;
+    fn field(out:&mut Vec<u8>,data:&[u8])->Result<(), &'static str>{
+        let n=u32::try_from(data.len()).map_err(|_|"picture field too large")?;
+        out.extend_from_slice(&n.to_be_bytes());
+        out.extend_from_slice(data);
+        Ok(())
+    }
+    pub fn build(cover:&CoverArt,picture_type:u32,description:&str,depth:u32,colors:u32)->Result<Vec<u8>, &'static str>{
+        let mime=cover.mime_type().ok_or("unknown picture MIME")?;
+        if picture_type>20||cover.data.is_empty()||cover.data.len()>16*1024*1024||description.len()>65536{return Err("invalid picture");}
+        let mut out=Vec::new();
+        out.extend_from_slice(&picture_type.to_be_bytes());
+        field(&mut out,mime.as_bytes())?;
+        field(&mut out,description.as_bytes())?;
+        for n in [cover.width.unwrap_or(0),cover.height.unwrap_or(0),depth,colors]{out.extend_from_slice(&n.to_be_bytes());}
+        field(&mut out,&cover.data)?;
+        if out.len()>0xffffff{return Err("FLAC picture block exceeds 24-bit length");}
+        Ok(out)
+    }
+    pub fn base64(block:&[u8])->String{
+        const ALPHABET:&[u8;64]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out=String::with_capacity((block.len()+2)/3*4);
+        for c in block.chunks(3){
+            let n=((c[0] as u32)<<16)|((c.get(1).copied().unwrap_or(0) as u32)<<8)|(c.get(2).copied().unwrap_or(0) as u32);
+            for shift in [18,12]{out.push(ALPHABET[((n>>shift)&63) as usize] as char);}
+            out.push(if c.len()>1{ALPHABET[((n>>6)&63) as usize] as char}else{'='});
+            out.push(if c.len()>2{ALPHABET[(n&63) as usize] as char}else{'='});
+        }
+        out
+    }
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        #[test]
+        fn picture_fields_and_padding(){
+            let c=CoverArt{data:vec![1,2,3],codec:"png".into(),width:Some(100),height:Some(200)};
+            let b=build(&c,3,"封面",24,0).unwrap();
+            assert_eq!(&b[..4],&3u32.to_be_bytes());
+            assert_eq!(&b[8..17],b"image/png");
+            assert_eq!(&b[b.len()-3..],&[1,2,3]);
+            assert_eq!(base64(b"f"),"Zg==");
+            assert_eq!(base64(b"fo"),"Zm8=");
+            assert_eq!(base64(b"foo"),"Zm9v");
+        }
+    }
+}
