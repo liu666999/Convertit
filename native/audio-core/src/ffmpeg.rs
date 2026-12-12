@@ -147,10 +147,7 @@ mod mp3 {
         control: Mp3RateControl, quality: ResampleQuality, keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
         encode_mp3_tagged(input,output,rate,channels,control,quality,&[],&[],keep_going)
     }
-    pub fn encode_mp3_tagged(input: &str, output: &Path, rate: u32, channels: u32,
-        control: Mp3RateControl, quality: ResampleQuality, tags: &[MetadataTag], covers: &[CoverArt],
-        mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
-        let id3 = id3v24::build(tags,covers).map_err(Mp3Error::Metadata)?;
+    fn configured_encoder(rate:u32,channels:u32,control:Mp3RateControl)->Result<Encoder,Mp3Error>{
         let allowed: &[u32] = match rate {
             32000 | 44100 | 48000 => &[32,40,48,56,64,80,96,112,128,160,192,224,256,320],
             8000 | 11025 | 12000 | 16000 | 22050 | 24000 => &[8,16,24,32,40,48,56,64,80,96,112,128,144,160],
@@ -179,6 +176,17 @@ mod mp3 {
             let status=lame_init_params(g);
             if status<0 {return Err(Mp3Error::Encoder(status));}
         }
+        Ok(enc)
+    }
+    pub fn probe_mp3_capability(rate:u32,channels:u32,control:Mp3RateControl)->Result<(),Mp3Error>{
+        configured_encoder(rate,channels,control).map(|_|())
+    }
+    pub fn encode_mp3_tagged(input: &str, output: &Path, rate: u32, channels: u32,
+        control: Mp3RateControl, quality: ResampleQuality, tags: &[MetadataTag], covers: &[CoverArt],
+        mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        let id3 = id3v24::build(tags,covers).map_err(Mp3Error::Metadata)?;
+        let enc = configured_encoder(rate,channels,control)?;
+        let g = enc.0.as_ptr();
         let layout=ChannelLayout::standard(channels).ok_or(Mp3Error::InvalidArgument)?;
         let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(Mp3Error::Io)?;
         let result = (|| {
@@ -1646,3 +1654,28 @@ impl SilkStage {
 }
 #[cfg(feature="silk")]
 impl Drop for SilkStage {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+
+impl ConversionEngine {
+    /// Check the selected encoder configuration without creating an output file.
+    /// WAV/FLAC require resolved source properties when options preserve them.
+    pub fn check_target(target:&ConversionTarget,source:Option<&SourceInfo>)->Result<(),ConversionError>{
+        let invalid=||ConversionError::Audio(WavError::InvalidArgument);
+        match target{
+            ConversionTarget::Mp3{rate,channels,control,..}=>mp3::probe_mp3_capability(*rate,*channels,*control).map_err(ConversionError::Mp3),
+            ConversionTarget::Wav(o)=>{
+                let rate=o.sample_rate.or_else(||source.map(|s|s.audio.sample_rate)).ok_or_else(invalid)?;
+                let layout=o.layout.or_else(||source.and_then(ChannelLayout::preserve)).ok_or_else(invalid)?;
+                let _depth=o.depth.or_else(||source.and_then(|s|s.depth)).ok_or_else(invalid)?;
+                if !(8000..=768000).contains(&rate)||ChannelLayout::from_mask(u64::from(layout.mask)).is_none(){return Err(invalid());}
+                Ok(())
+            },
+            ConversionTarget::Flac(o)=>{
+                let rate=o.sample_rate.or_else(||source.map(|s|s.audio.sample_rate)).ok_or_else(invalid)?;
+                let layout=o.layout.or_else(||source.and_then(ChannelLayout::preserve)).ok_or_else(invalid)?;
+                let depth=o.depth.or_else(||source.and_then(|s|s.depth)).ok_or_else(invalid)?;
+                probe_flac_capability(rate,layout,depth,o.compression).map_err(|e|ConversionError::Audio(WavError::Decode(e)))
+            },
+            ConversionTarget::Lossy{options,control}=>probe_lossy_mode(*options,*control).map_err(|e|ConversionError::Audio(WavError::Decode(e))),
+        }
+    }
+}
