@@ -102,7 +102,7 @@ mod tests {
 
 mod mp3 {
     use super::*;
-    use std::{fs::OpenOptions, io::{BufWriter, Write}, path::Path, ptr::NonNull};
+    use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}, path::Path, ptr::NonNull};
     extern "C" {
         fn lame_init() -> *mut c_void;
         fn lame_close(g: *mut c_void) -> i32;
@@ -117,6 +117,8 @@ mod mp3 {
         fn lame_encode_buffer_interleaved_ieee_double(g: *mut c_void, pcm: *const f64, frames: i32, out: *mut u8, size: i32) -> i32;
         fn lame_set_bWriteVbrTag(g: *mut c_void, enabled: i32) -> i32;
         fn lame_init_params(g: *mut c_void) -> i32;
+        fn lame_get_lametag_frame(g: *const c_void, buffer: *mut u8, size: usize) -> usize;
+        fn lame_set_write_id3tag_automatic(g: *mut c_void, enabled: i32);
         fn lame_encode_buffer(g: *mut c_void, left: *const i16, right: *const i16,
             frames: i32, out: *mut u8, size: i32) -> i32;
         fn lame_encode_buffer_interleaved(g: *mut c_void, pcm: *const i16,
@@ -155,7 +157,7 @@ mod mp3 {
         unsafe {
             for status in [lame_set_in_samplerate(g, rate as i32),
                 lame_set_out_samplerate(g, rate as i32), lame_set_num_channels(g, channels as i32),
-                lame_set_bWriteVbrTag(g, 0)] {
+                lame_set_bWriteVbrTag(g, 1)] {
                 if status < 0 { return Err(Mp3Error::Encoder(status)); }
             }
         }
@@ -166,6 +168,7 @@ mod mp3 {
                 Mp3RateControl::Abr(b)=>[lame_set_VBR(g,3),lame_set_VBR_mean_bitrate_kbps(g,b as i32)],
             };
             for status in statuses { if status<0 {return Err(Mp3Error::Encoder(status));} }
+            lame_set_write_id3tag_automatic(g,0);
             let status=lame_init_params(g);
             if status<0 {return Err(Mp3Error::Encoder(status));}
         }
@@ -205,6 +208,13 @@ mod mp3 {
             let n = unsafe { lame_encode_flush(g, buffer.as_mut_ptr(), buffer.len() as i32) };
             if n < 0 || n as usize > buffer.len() { return Err(Mp3Error::Encoder(n)); }
             writer.write_all(&buffer[..n as usize]).map_err(Mp3Error::Io)?;
+            writer.flush().map_err(Mp3Error::Io)?;
+            let tag_len = unsafe { lame_get_lametag_frame(g, buffer.as_mut_ptr(), buffer.len()) };
+            if tag_len == 0 || tag_len > buffer.len() || tag_len as u64 > writer.stream_position().map_err(Mp3Error::Io)? {
+                return Err(Mp3Error::Encoder(-1));
+            }
+            writer.seek(SeekFrom::Start(0)).map_err(Mp3Error::Io)?;
+            writer.write_all(&buffer[..tag_len]).map_err(Mp3Error::Io)?;
             writer.flush().map_err(Mp3Error::Io)
         })();
         if result.is_err() { let _ = std::fs::remove_file(output); }
