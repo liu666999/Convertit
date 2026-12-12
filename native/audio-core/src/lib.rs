@@ -12,7 +12,7 @@ pub enum Codec {
 }
 
 pub fn detect(header: &[u8]) -> Codec {
-    if header.starts_with(b"\x02#!SILK_V3") {
+    if header.starts_with(b"\x02#!SILK_V3") || header.starts_with(b"#!AMR\n\x02#!SILK_V3") {
         Codec::TencentSilk
     } else if header.starts_with(b"#!SILK_V3") {
         Codec::Silk
@@ -60,5 +60,24 @@ mod tests {
         for bytes in [&b""[..], &b"#!SILK"[..], &b"#!AMR"[..], &b"ID3"[..], &b"RIFF"[..]] {
             assert_eq!(detect(bytes), Codec::Unknown);
         }
+    }
+}
+
+#[cfg(all(target_os = "android", feature = "silk"))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_decodeSilkNative(
+    mut env: jni::JNIEnv, _class: jni::objects::JClass,
+    input: jni::objects::JString, output: jni::objects::JString,
+) -> jni::sys::jint {
+    use std::{fs::{File, OpenOptions}, io::{BufReader, BufWriter}};
+    let input: String = match env.get_string(&input) { Ok(s) => s.into(), Err(_) => return -1 };
+    let output: String = match env.get_string(&output) { Ok(s) => s.into(), Err(_) => return -1 };
+    let source = match File::open(input) { Ok(f) => f, Err(_) => return -2 };
+    let target = match OpenOptions::new().write(true).create_new(true).open(&output) {
+        Ok(f) => f, Err(_) => return -3,
+    };
+    match silk::decode_wav(BufReader::new(source), BufWriter::new(target)) {
+        Ok(()) => 0,
+        Err(_) => { let _ = std::fs::remove_file(output); -4 }
     }
 }
