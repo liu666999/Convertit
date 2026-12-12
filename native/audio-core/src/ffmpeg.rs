@@ -119,10 +119,7 @@ mod mp3 {
         fn lame_init_params(g: *mut c_void) -> i32;
         fn lame_get_lametag_frame(g: *const c_void, buffer: *mut u8, size: usize) -> usize;
         fn lame_set_write_id3tag_automatic(g: *mut c_void, enabled: i32);
-        fn lame_encode_buffer(g: *mut c_void, left: *const i16, right: *const i16,
-            frames: i32, out: *mut u8, size: i32) -> i32;
-        fn lame_encode_buffer_interleaved(g: *mut c_void, pcm: *const i16,
-            frames: i32, out: *mut u8, size: i32) -> i32;
+
         fn lame_encode_flush(g: *mut c_void, out: *mut u8, size: i32) -> i32;
     }
     struct Encoder(NonNull<c_void>);
@@ -330,9 +327,7 @@ mod wav_tests {
 }
 
 extern "C" {
-    fn convertit_decode_f64(path: *const c_char, rate: i32, channels: i32,
-        sink: extern "C" fn(*mut c_void, *const f64, i32, i32) -> i32,
-        opaque: *mut c_void) -> i32;
+
 }
 struct FloatSink<F> { callback: F, channels: i32, error: Option<DecodeError> }
 extern "C" fn receive_f64<F: FnMut(&[f64]) -> bool>(
@@ -412,6 +407,7 @@ impl WavDepth {
         }
     }
 }
+#[cfg(test)]
 fn precision_header(rate: u32, channels: u32, depth: WavDepth, size: u64) -> Vec<u8> {
     precision_layout_header(rate, ChannelLayout::standard(channels).expect("validated channels"), depth, size)
 }
@@ -481,7 +477,7 @@ impl Noise {
 }
 
 pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: u32,
-    channels: u32, depth: WavDepth, dither: Dither, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    channels: u32, depth: WavDepth, dither: Dither, keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
     let layout = ChannelLayout::standard(channels).ok_or(WavError::InvalidArgument)?;
     encode_layout_wav(input, output, rate, layout, depth, dither, keep_going)
 }
@@ -846,8 +842,7 @@ mod unified_wav_tests {
 }
 
 extern "C" {
-    fn convertit_flac_open(out: *mut *mut c_void, path: *const c_char, rate: i32,
-        channels: i32, bits: i32, mask: u64, compression: i32) -> i32;
+
     fn convertit_flac_write(enc: *mut c_void, pcm: *const i32, frames: i32) -> i32;
     fn convertit_encoder_finish(enc: *mut c_void) -> i32;
     fn convertit_encoder_free(enc: *mut c_void);
@@ -974,8 +969,7 @@ pub fn supported_flac_depths(rate: u32, layout: ChannelLayout, compression: u8) 
 
 extern "C" {
     fn convertit_lossy_capability(format: i32, rate: i32, channels: i32, bitrate: i32) -> i32;
-    fn convertit_lossy_open_f64(out: *mut *mut c_void, path: *const c_char,
-        format: i32, rate: i32, channels: i32, bitrate: i32) -> i32;
+
     fn convertit_lossy_write_f64(enc: *mut c_void, pcm: *const f64, frames: i32) -> i32;
 }
 #[derive(Clone, Copy)]
@@ -1083,7 +1077,7 @@ mod lossy_options_tests {
 pub enum RateControl { TargetBitrate(u32), QualityVbr(u8) }
 extern "C" {
     fn convertit_lossy_capability_mode(format:i32,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32)->i32;
-    fn convertit_lossy_open_mode(out:*mut *mut c_void,path:*const c_char,format:i32,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32)->i32;
+
 }
 fn rate_control_params(mut options:LossyOptions,control:RateControl)->Result<(i32,i32,i32,i32),DecodeError>{
     match control {
@@ -1281,7 +1275,7 @@ pub fn encode_mp3_preserving_metadata(input:&str,output:&std::path::Path,rate:u3
 }
 
 extern "C" {
-    fn convertit_flac_open_tagged(out:*mut *mut c_void,path:*const c_char,rate:i32,channels:i32,bits:i32,mask:u64,compression:i32,keys:*const *const c_char,values:*const *const c_char,count:i32)->i32;
+
     fn convertit_lossy_open_tagged(out:*mut *mut c_void,path:*const c_char,format:i32,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32,keys:*const *const c_char,values:*const *const c_char,count:i32)->i32;
 }
 struct NativeTags {
