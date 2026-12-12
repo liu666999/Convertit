@@ -2260,3 +2260,35 @@ mod mp3_roundtrip_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod wav_roundtrip_tests {
+    use super::*;
+    #[test]
+    fn all_wav_depths_roundtrip() {
+        let dir=std::env::temp_dir().join(format!("convertit-wav-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let source=dir.join("source.wav");
+        let samples:Vec<f64>=(0..4096).map(|i| ((i*7919%65536) as f64-32768.0)/32768.0).collect();
+        let mut wav=precision_header(48000,1,WavDepth::F64,(samples.len()*8) as u64);
+        for x in &samples {wav.extend_from_slice(&x.to_le_bytes());}
+        std::fs::write(&source,wav).unwrap();
+        for depth in [WavDepth::U8,WavDepth::I16,WavDepth::I24,WavDepth::I32,WavDepth::F32,WavDepth::F64] {
+            let target=dir.join(format!("result-{depth:?}.wav"));
+            assert!(encode_precision_wav(source.to_str().unwrap(),&target,48000,1,depth,||true).is_ok(),"{depth:?} encode failed");
+            let mut actual=Vec::new();
+            assert!(decode_f64(target.to_str().unwrap(),48000,1,|pcm|{actual.extend_from_slice(pcm);true}).is_ok(),"{depth:?} decode failed");
+            assert_eq!(actual.len(),samples.len());
+            for (a,b) in actual.iter().zip(&samples) {
+                let expected=if depth.float(){
+                    if depth.bits()==32{*b as f32 as f64}else{*b}
+                }else{
+                    let scale=(1u64<<(depth.bits()-1)) as f64;
+                    (*b*scale).round().clamp(-scale,scale-1.0)/scale
+                };
+                assert!((*a-expected).abs()<=1e-12,"{depth:?}: {a} != {expected}");
+            }
+        }
+    }
+}
