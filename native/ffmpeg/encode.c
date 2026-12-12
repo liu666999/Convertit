@@ -69,7 +69,17 @@ void convertit_encoder_free(Encoder *e) {
     av_free(e);
 }
 
-static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating) {
+/* 0 = target bitrate, 1 = quality-based VBR. Strict CBR/ABR require codec-specific support. */
+static int configure_rate_control(AVCodecContext *ctx, enum AVCodecID id, int mode, int quality, int bitrate) {
+    if (mode == 0) { ctx->bit_rate = bitrate; return 0; }
+    if (mode != 1 || id != AV_CODEC_ID_AAC || quality < 1 || quality > 5) return AVERROR(ENOSYS);
+    ctx->flags |= AV_CODEC_FLAG_QSCALE;
+    ctx->global_quality = quality * FF_QP2LAMBDA;
+    ctx->bit_rate = 0;
+    return 0;
+}
+
+static int encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int bits, uint64_t mask, int compression, int floating, int mode, int quality) {
     if (!out || !path || rate < 8000 || rate > (bits ? 655350 : 192000) || channels < 1 || channels > (bits ? 8 : 2) || bitrate < 0 || bitrate > 1000000)
         return AVERROR(EINVAL);
     *out = NULL;
@@ -104,7 +114,7 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
         ret = av_channel_layout_from_mask(&e->enc->ch_layout, mask);
         if (ret < 0 || e->enc->ch_layout.nb_channels != channels) { ret = AVERROR(EINVAL); goto fail; }
     } else av_channel_layout_default(&e->enc->ch_layout, channels);
-    if (id != AV_CODEC_ID_FLAC) e->enc->bit_rate = bitrate;
+    if (id != AV_CODEC_ID_FLAC && (ret = configure_rate_control(e->enc,id,mode,quality,bitrate)) < 0) goto fail;
     if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     if ((ret = avcodec_open2(e->enc, codec, NULL)) < 0) goto fail;
     if (bits && e->enc->bits_per_raw_sample != bits) { ret = AVERROR(ENOSYS); goto fail; }
@@ -157,10 +167,10 @@ int convertit_encoder_finish(Encoder *e) {
 }
 
 int convertit_encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,0,0,0);
 }
 int convertit_flac_open(Encoder **out, const char *path, int rate, int channels, int bits, uint64_t mask, int compression) {
-    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0);
+    return encoder_open(out,path,0,rate,channels,0,bits,mask,compression,0,0,0);
 }
 int convertit_encoder_write(Encoder *e, const int16_t *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_S16) return AVERROR(EINVAL);
@@ -223,9 +233,14 @@ int convertit_lossy_capability(int format, int rate, int channels, int bitrate) 
 
 int convertit_lossy_open_f64(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
     if (format < 1 || format > 4 || bitrate <= 0) return AVERROR(EINVAL);
-    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,0,0);
 }
 int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_DBL) return AVERROR(EINVAL);
     return encoder_write(e,pcm,frames);
+}
+
+int convertit_lossy_open_mode(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int mode, int quality) {
+    if (format < 1 || format > 4 || (mode == 0 && bitrate <= 0)) return AVERROR(EINVAL);
+    return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality);
 }
