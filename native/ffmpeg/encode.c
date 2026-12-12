@@ -169,3 +169,27 @@ int convertit_flac_write(Encoder *e, const int32_t *pcm, int frames) {
     if (!e || e->input_fmt != AV_SAMPLE_FMT_S32) return AVERROR(EINVAL);
     return encoder_write(e,pcm,frames);
 }
+
+/* Open a real encoder context to validate requested parameters without creating a file.
+ * Reject silent bit-depth fallback by checking the negotiated raw sample depth.
+ */
+int convertit_flac_capability(int rate, uint64_t mask, int bits, int compression) {
+    if (rate < 8000 || rate > 655350 || !mask || (mask & ~UINT64_C(0x3ffff)) ||
+        (bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
+        compression < 0 || compression > 8) return AVERROR(EINVAL);
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
+    if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    if (!ctx) return AVERROR(ENOMEM);
+    ctx->sample_rate = rate;
+    ctx->time_base = (AVRational){1,rate};
+    ctx->sample_fmt = bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+    ctx->bits_per_raw_sample = bits;
+    ctx->compression_level = compression;
+    int ret = av_channel_layout_from_mask(&ctx->ch_layout,mask);
+    if (ret >= 0 && ctx->ch_layout.nb_channels > 8) ret = AVERROR(EINVAL);
+    if (ret >= 0) ret = avcodec_open2(ctx,codec,NULL);
+    if (ret >= 0 && ctx->bits_per_raw_sample != bits) ret = AVERROR(ENOSYS);
+    avcodec_free_context(&ctx);
+    return ret;
+}
