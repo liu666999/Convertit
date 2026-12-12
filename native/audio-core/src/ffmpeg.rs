@@ -2816,3 +2816,83 @@ mod concatenate_codec_tests {
         }
     }
 }
+
+/// Encode ordered clips through one lossy encoder session.
+pub fn concatenate_lossy(inputs:&[&str],output:&std::path::Path,options:LossyOptions,control:RateControl,tags:&[MetadataTag],covers:&[CoverArt],gap_frames:u64,
+    mut keep_going:impl FnMut()->bool)->Result<u64,WavError>{
+    if inputs.len()<2{return Err(WavError::InvalidArgument);}
+    if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+    if !covers.is_empty() && options.format!=OutputFormat::M4a{return Err(WavError::InvalidArgument);}
+    let pictures=native_covers(covers)?;
+    if options.format==OutputFormat::Aac && !tags.is_empty(){return Err(WavError::InvalidArgument);}
+    let native_tags=NativeTags::new(tags)?;
+    let (format,bitrate,mode,quality)=rate_control_params(options,control).map_err(WavError::Decode)?;
+    probe_lossy_mode(options,control).map_err(WavError::Decode)?;
+    let layout=ChannelLayout::standard(options.channels).ok_or(WavError::InvalidArgument)?;
+    let channels=options.channels as usize;
+    let path=CString::new(output.to_str().ok_or(WavError::InvalidArgument)?).map_err(|_|WavError::InvalidArgument)?;
+    let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    check_space(parent,65536)?;
+    drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
+    let result=(|| {
+        let mut ptr=std::ptr::null_mut();
+        let ret=unsafe {if pictures.is_empty(){convertit_lossy_open_tagged(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate,mode,quality,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32)}else{convertit_m4a_open_with_covers(&mut ptr,path.as_ptr(),options.sample_rate as i32,channels as i32,bitrate,mode,quality,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32,pictures.as_ptr(),pictures.len() as i32)}};
+        if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
+        if ptr.is_null(){return Err(WavError::InvalidArgument);}
+        let encoder=FlacEncoder(ptr);
+        let mut error=None;
+        let mut samples_since_check=262144usize;
+        let mut wrote=false;
+        let decoded=concatenate_pcm(inputs,options.sample_rate,layout,options.quality,gap_frames,|samples|{
+            for chunk in samples.chunks(4096*channels) {
+                if chunk.len()%channels!=0 {error=Some(WavError::InvalidArgument);return false;}
+                if samples_since_check>=262144 {
+                    if let Err(e)=check_space(parent,65536){error=Some(e);return false;}
+                    samples_since_check=0;
+                }
+                samples_since_check+=chunk.len();
+                let ret=unsafe {convertit_lossy_write_f64(encoder.0,chunk.as_ptr(),(chunk.len()/channels) as i32)};
+                if ret<0 {error=Some(WavError::Decode(DecodeError::Native(ret)));return false;}
+                wrote=true;
+            }
+            true
+        }, &mut keep_going);
+        if let Some(e)=error{return Err(e);}
+        let frames=decoded.map_err(WavError::Decode)?;
+        if !wrote{return Err(WavError::InvalidArgument);}
+        if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+        let ret=unsafe {convertit_encoder_finish(encoder.0)};
+        if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
+        Ok(frames)
+    })();
+    if result.is_err(){let _=std::fs::remove_file(output);}
+    result
+}
+
+#[cfg(test)]
+mod concatenate_lossy_tests {
+    use super::*;
+    #[test]
+    fn all_lossy_containers_export_and_decode() {
+        use std::io::Write;
+        let dir=std::env::temp_dir().join(format!("convertit-concat-lossy-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let a=dir.join("a.wav");
+        let mut f=std::fs::File::create(&a).unwrap();
+        f.write_all(&wav_header(48000,1,48000)).unwrap();
+        for i in 0..24000 {let x=(8192.0*(i as f64*0.057595865).sin()) as i16;f.write_all(&x.to_le_bytes()).unwrap();}
+        drop(f);
+        let input=a.to_str().unwrap();
+        for (format,ext) in [(OutputFormat::Aac,"aac"),(OutputFormat::M4a,"m4a"),(OutputFormat::Ogg,"ogg"),(OutputFormat::Opus,"opus")] {
+            let out=dir.join(format!("out.{ext}"));
+            let options=LossyOptions{format,sample_rate:48000,channels:1,bitrate_kbps:64,quality:ResampleQuality::Standard};
+            assert_eq!(concatenate_lossy(&[input,input],&out,options,RateControl::TargetBitrate(64),&[],&[],4800,||true).unwrap(),52800);
+            let mut count=0usize;
+            decode_f64_quality(out.to_str().unwrap(),48000,ChannelLayout::standard(1).unwrap(),ResampleQuality::Standard,|x|{count+=x.len();true}).unwrap();
+            assert!(count.abs_diff(52800)<=4096,"{ext}: decoded {count} frames");
+        }
+    }
+}
