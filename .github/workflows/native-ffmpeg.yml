@@ -4,6 +4,9 @@ on:
   push:
     branches: ['feature/silk-rust-integration']
     paths: ['native/ffmpeg/**', '.github/workflows/native-ffmpeg.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
