@@ -26,7 +26,7 @@ static int emit(SwrContext *swr, AVFrame *frame, int channels, enum AVSampleForm
     return n;
 }
 
-int convertit_decode_pcm(const char *path, int rate, int channels, pcm_sink sink, void *opaque) {
+static int decode(const char *path, int rate, int channels, enum AVSampleFormat format, Sink sink) {
     if (!path || (!sink.s16 && !sink.f64) || rate < 8000 || rate > (format == AV_SAMPLE_FMT_DBL ? 768000 : 192000) || channels < 1 || channels > 2)
         return AVERROR(EINVAL);
     AVFormatContext *fmt = NULL;
