@@ -1159,3 +1159,60 @@ mod cover_tests{
         assert_eq!(collect_cover(p,data.as_ptr(),17*1024*1024,codec.as_ptr(),0,0),1);
     }
 }
+
+pub mod id3v24 {
+    use super::{MetadataTag,CoverArt};
+    const LIMIT:usize=40*1024*1024;
+    fn syncsafe(n:usize)->Result<[u8;4], &'static str>{
+        if n>0x0fffffff{return Err("ID3 size overflow");}
+        Ok([(n>>21) as u8&127,(n>>14) as u8&127,(n>>7) as u8&127,n as u8&127])
+    }
+    fn frame(out:&mut Vec<u8>,id:&[u8;4],data:&[u8])->Result<(), &'static str>{
+        if out.len().checked_add(10).and_then(|n|n.checked_add(data.len())).filter(|&n|n<=LIMIT).is_none(){return Err("ID3 size limit");}
+        out.extend_from_slice(id);out.extend_from_slice(&syncsafe(data.len())?);
+        out.extend_from_slice(&[0,0]);out.extend_from_slice(data);Ok(())
+    }
+    pub fn build(tags:&[MetadataTag],covers:&[CoverArt])->Result<Vec<u8>, &'static str>{
+        let mut body=Vec::new();
+        for tag in tags {
+            if tag.key.contains('\0')||tag.value.contains('\0'){return Err("embedded NUL");}
+            let key=tag.key.to_ascii_lowercase();
+            let id=match key.as_str(){
+                "title"=>b"TIT2","artist"=>b"TPE1","album"=>b"TALB",
+                "album_artist"=>b"TPE2","composer"=>b"TCOM","lyricist"=>b"TEXT",
+                "genre"=>b"TCON","date"|"year"=>b"TDRC","track"=>b"TRCK",
+                "disc"=>b"TPOS","copyright"=>b"TCOP","lyrics"=>b"USLT",
+                "comment"=>b"COMM",_=>b"TXXX"
+            };
+            if tag.key.len().saturating_add(tag.value.len())>4*1024*1024{return Err("tag size limit");}
+            let mut data=vec![3];
+            if id==b"USLT"||id==b"COMM"{data.extend_from_slice(b"und\0");}
+            if id==b"TXXX"{data.extend_from_slice(tag.key.as_bytes());data.push(0);}
+            data.extend_from_slice(tag.value.as_bytes());
+            frame(&mut body,id,&data)?;
+        }
+        for (i,cover) in covers.iter().enumerate(){
+            let mime=match cover.mime_type(){Some("image/jpeg")=>"image/jpeg",Some("image/png")=>"image/png",_=>return Err("unsupported ID3 cover format")};
+            if cover.data.is_empty()||cover.data.len()>16*1024*1024{return Err("cover size limit");}
+            let mut data=vec![3];data.extend_from_slice(mime.as_bytes());data.push(0);
+            data.push(if i==0{3}else{0});data.push(0);data.extend_from_slice(&cover.data);
+            frame(&mut body,b"APIC",&data)?;
+        }
+        if body.is_empty(){return Ok(Vec::new());}
+        let mut out=b"ID3\x04\x00\x00".to_vec();
+        out.extend_from_slice(&syncsafe(body.len())?);out.extend_from_slice(&body);Ok(out)
+    }
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        #[test]
+        fn unicode_title(){
+            let t=MetadataTag{key:"title".into(),value:"测试".into(),scope:super::super::MetadataScope::Container};
+            let bytes=build(&[t],&[]).unwrap();
+            assert_eq!(&bytes[..6],b"ID3\x04\x00\x00");
+            assert_eq!(&bytes[10..14],b"TIT2");
+            assert_eq!(bytes[20],3);
+            assert_eq!(&bytes[21..],"测试".as_bytes());
+        }
+    }
+}
