@@ -125,3 +125,6 @@ Add pinned upstream Whisper-ONNX Base, Small, Medium, Large-v3 INT8 plus Base/Sm
 
 ## Feature-only batch: persistent settings and batch recognition
 Persist engine, acceleration, language, format, thread count, QNN policy and recognition options; remember selected models per engine. Add selection of up to 100 audio files and independent queued recognition jobs, with batch cancellation. No build or test initiated.
+
+## Feature-only batch: public folder model import and subtitle export
+SAF public-folder discovery/import of matching GGML or Sherpa model sets into managed storage; public files remain unchanged and native models are not directly mapped from content URIs. Add SRT/VTT conversion, text extraction, signed millisecond export offset (clips zero-crossing cues), and result copy. No invented timestamps for TXT, original history stays unchanged. Add subtitle unit tests without running them. QNN compiled context cache and cross-job native session reuse remain deferred pending ownership/metadata and eviction design. No new compilation/test triggered.

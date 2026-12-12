@@ -78,6 +78,9 @@ internal fun SpeechPanel() {
     val latest = transcripts.firstOrNull { it.id == selectedId } ?: transcripts.lastOrNull()
     var exporting by remember { mutableStateOf(false) }
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
+    var exportDialog by rememberSaveable { mutableStateOf(false) }
+    var exportFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
+    var offsetText by rememberSaveable { mutableStateOf("0") }
     val busy = task != null || exporting
     var hardwareDialog by rememberSaveable { mutableStateOf(false) }
     var modelActions by rememberSaveable { mutableStateOf(false) }
@@ -119,12 +122,15 @@ internal fun SpeechPanel() {
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             val snapshot = result
-            val outputFormat = resultFormat
+            val outputFormat = exportFormat
+            val originalFormat = resultFormat
+            val shift = if (outputFormat == SpeechCore.Format.TXT) 0L else offsetText.toLongOrNull() ?: 0L
             exporting = true
             scope.launch {
                 try {
                     val output = withContext(Dispatchers.IO) {
-                        SpeechTask.export(context, snapshot, uri, "transcript", outputFormat)
+                        val outputText = SubtitleTools.convert(snapshot,originalFormat,outputFormat,shift)
+                        SpeechTask.export(context, outputText, uri, "transcript", outputFormat)
                     }
                     status = "已导出：$output"
                 } catch (e: Exception) { status = e.message ?: "导出失败" }
@@ -228,7 +234,25 @@ internal fun SpeechPanel() {
             val id = latest!!.id; val snapshot = result
             scope.launch { try { withContext(Dispatchers.IO) { TaskCenter.saveTranscript(id,snapshot) }; status = "已保存修改" } catch (e: Exception) { status = e.message ?: "保存失败" } }
         }) { Text("保存修改") }
-        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && result.isNotBlank(), onClick = { folder.launch(null) }) { Text("导出 " + resultFormat.name) }
+        OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = !busy && result.isNotBlank(),onClick = {
+            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("识别结果",result))
+            status = "已复制识别结果"
+        }) { Text("复制结果") }
+        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && result.isNotBlank(), onClick = {
+            exportFormat = resultFormat; offsetText = "0"; exportDialog = true
+        }) { Text("导出文本 / 字幕") }
+        if (exportDialog) AlertDialog(onDismissRequest = { exportDialog = false },title = { Text("导出设置") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ParameterChoice("导出格式",if (resultFormat == SpeechCore.Format.TXT) listOf(SpeechCore.Format.TXT) else SpeechCore.Format.entries,exportFormat,true) { exportFormat = it }
+                if (resultFormat != SpeechCore.Format.TXT && exportFormat != SpeechCore.Format.TXT) {
+                    OutlinedTextField(offsetText,{offsetText = it.take(12)},label = { Text("时间偏移（毫秒，可为负）") },singleLine = true)
+                    Text("负偏移会裁剪零点之前的字幕。转换与偏移只影响导出文件，不修改原结果。",style = MaterialTheme.typography.bodySmall)
+                }
+                if(resultFormat == SpeechCore.Format.TXT) Text("纯文本没有时间戳，不能直接生成真实字幕。",style = MaterialTheme.typography.bodySmall)
+            } },confirmButton = { TextButton(enabled = exportFormat == SpeechCore.Format.TXT || (offsetText.toLongOrNull()?.let { it in -86400000L..86400000L } == true),onClick = {
+                exportDialog = false; folder.launch(null)
+            }) { Text("选择保存目录") } },dismissButton = { TextButton(onClick = { exportDialog = false }) { Text("取消") } })
         }
     }
 }

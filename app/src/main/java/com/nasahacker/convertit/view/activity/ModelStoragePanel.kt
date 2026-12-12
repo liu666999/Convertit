@@ -57,6 +57,7 @@ internal fun ModelStoragePanel(engine: SpeechCore.Engine,id: String,enabled: Boo
             restoreId = ""
         }
     }
+    key(engine) { ModelFolderPanel(engine,enabled && !exporting,changed) }
     val current = SpeechModels.location(context)
     Text(if (current == SpeechModels.Location.INTERNAL) "模型存储：内部私有目录" else "模型存储：外部应用专属目录")
     Text("两种目录都会随卸载删除。需要跨卸载保留时，请导出 ZIP 到普通文件夹。",style = MaterialTheme.typography.bodySmall)
