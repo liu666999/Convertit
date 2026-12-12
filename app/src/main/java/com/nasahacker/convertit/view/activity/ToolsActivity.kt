@@ -62,8 +62,13 @@ class ToolsActivity : ComponentActivity() {
         var gap by remember { mutableStateOf("0") }
         var bitrate by remember { mutableStateOf("192") }
         var compression by remember { mutableStateOf("5") }
+        var quality by remember { mutableStateOf(AudioCore.Resampling.STANDARD) }
+        var mp3Mode by remember { mutableStateOf(AudioCore.Mp3Mode.CBR) }
+        var vbr by remember { mutableStateOf("2") }
+        var metadata by remember { mutableStateOf(false) }
+        var covers by remember { mutableStateOf(false) }
         var advanced by remember { mutableStateOf(false) }
-        val valid = (rate.toIntOrNull() ?: 0) in 8000..768000 &&
+        val valid = (!converting || mp3Mode != AudioCore.Mp3Mode.VBR || vbr.toIntOrNull() in 0..9) && (rate.toIntOrNull() ?: 0) in 8000..768000 &&
             (channels.toIntOrNull() ?: 0) in 1..8 &&
             depth.toIntOrNull() in listOf(16,24,32,132,164) &&
             (gap.toIntOrNull() ?: -1) in 0..60000 &&
@@ -111,9 +116,26 @@ class ToolsActivity : ComponentActivity() {
                         OutlinedTextField(rate, { rate = it }, label = { Text("采样率 Hz") })
                         OutlinedTextField(channels, { channels = it }, label = { Text("声道数") })
                         OutlinedTextField(depth, { depth = it }, label = { Text("位深：16/24/32/132(F32)/164(F64)") })
-                        OutlinedTextField(gap, { gap = it }, label = { Text("间隔 ms") })
+                        if (!converting) OutlinedTextField(gap, { gap = it }, label = { Text("间隔 ms") })
                         OutlinedTextField(bitrate, { bitrate = it }, label = { Text("码率 kbps") })
                         OutlinedTextField(compression, { compression = it }, label = { Text("FLAC 压缩等级") })
+                        if (converting) {
+                            Text("重采样质量")
+                            AudioCore.Resampling.values().forEach { q ->
+                                Row { RadioButton(quality == q, { quality = q }); Text(q.name) }
+                            }
+                            if (format == AudioCore.MergeFormat.MP3) {
+                                Text("MP3 码率模式")
+                                AudioCore.Mp3Mode.values().forEach { m ->
+                                    Row { RadioButton(mp3Mode == m, { mp3Mode = m }); Text(m.name) }
+                                }
+                                if (mp3Mode == AudioCore.Mp3Mode.VBR)
+                                    OutlinedTextField(vbr, { vbr = it }, label = { Text("VBR 质量 0–9（0最高）") })
+                            }
+                            Row { Checkbox(metadata, { metadata = it }); Text("保留元数据") }
+                            Row { Checkbox(covers, { covers = it }); Text("保留封面") }
+                            Text("部分输出格式不支持所有标签或封面，编码器会校验。")
+                        }
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
             OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
@@ -123,7 +145,7 @@ class ToolsActivity : ComponentActivity() {
                     if (converting) {
                         sources.toList().forEachIndexed { index, uri ->
                             val outputName = if (sources.size == 1) name else "$name-${index+1}"
-                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination))
+                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination,AudioCore.ConvertOptions(quality,mp3Mode,vbr.toIntOrNull() ?: 2,metadata,covers)))
                             TaskCenter.submit(kind,outputName,job::cancel) { report ->
                                 TaskCenter.Output(job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }.toString())
                             }

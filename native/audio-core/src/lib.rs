@@ -144,6 +144,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_conver
     inputs:jni::objects::JObjectArray,output:jni::objects::JString,
     rate:jni::sys::jint,channels:jni::sys::jint,depth:jni::sys::jint,gap_ms:jni::sys::jint,
     format:jni::sys::jint,bitrate:jni::sys::jint,compression:jni::sys::jint,
+    quality_id:jni::sys::jint,mp3_mode:jni::sys::jint,vbr:jni::sys::jint,metadata:jni::sys::jboolean,covers:jni::sys::jboolean,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use ffmpeg::*;
@@ -162,19 +163,20 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_conver
         let output:String=env.get_string(&output).map_err(|e|e.to_string())?.into();
         let depth=match depth{16=>WavDepth::I16,24=>WavDepth::I24,32=>WavDepth::I32,132=>WavDepth::F32,164=>WavDepth::F64,_=>return Err("Invalid WAV depth".into())};
         let layout=ChannelLayout::standard(channels as u32).ok_or("Invalid channel layout")?;
-        let quality=ResampleQuality::Standard;
+        let quality=match quality_id{0=>ResampleQuality::Fast,1=>ResampleQuality::Standard,2=>ResampleQuality::High,3=>ResampleQuality::Ultra,_=>return Err("Invalid resampling quality".into())};
+        let mp3_control=match mp3_mode{0=>Mp3RateControl::Cbr(bitrate as u32),1 if (0..=9).contains(&vbr)=>Mp3RateControl::Vbr(vbr as u8),2=>Mp3RateControl::Abr(bitrate as u32),_=>return Err("Invalid MP3 mode".into())};
         let dither=Dither::Auto{seed:0x123456789abcdef};
         if !(1..=1000).contains(&bitrate)||!(0..=8).contains(&compression){return Err("Invalid encoder options".into());}
         let target=match format{
             0=>ConversionTarget::Wav(PrecisionWavOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),quality,dither}),
             1=>ConversionTarget::Flac(FlacOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),compression:compression as u8,quality,dither}),
-            2=>ConversionTarget::Mp3{rate:rate as u32,channels:channels as u32,control:Mp3RateControl::Cbr(bitrate as u32),quality},
+            2=>ConversionTarget::Mp3{rate:rate as u32,channels:channels as u32,control:mp3_control,quality},
             3..=6=>ConversionTarget::Lossy{options:LossyOptions{format:match format{3=>OutputFormat::Aac,4=>OutputFormat::M4a,5=>OutputFormat::Ogg,_=>OutputFormat::Opus},sample_rate:rate as u32,channels:channels as u32,bitrate_kbps:bitrate as u32,quality},control:RateControl::TargetBitrate(bitrate as u32)},
             _=>return Err("Invalid output format".into()),
         };
         let refs:Vec<&str>=paths.iter().map(String::as_str).collect();
         let shared=std::cell::RefCell::new(&mut env);
-        let policy=MetadataPolicy{tags:TagPolicy::Clear,covers:CoverPolicy::Clear};
+        let policy=MetadataPolicy{tags:if metadata!=0{TagPolicy::Preserve}else{TagPolicy::Clear},covers:if covers!=0{CoverPolicy::Preserve}else{CoverPolicy::Clear}};
         let path=ConversionEngine::convert_unique_with_progress(refs[0],std::path::Path::new(&output),target,&policy,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |p|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(I)V",&[JValue::Int(p.percent.map(i32::from).unwrap_or(-1))]);}

@@ -17,7 +17,8 @@ data class ConvertRequest(
     val gapMs: Int = 0,
     val bitrate: Int = 192,
     val compression: Int = 5,
-    val destinationTree: Uri? = null
+    val destinationTree: Uri? = null,
+    val options: AudioCore.ConvertOptions = AudioCore.ConvertOptions()
 )
 
 class ConvertTask(context: Context, request: ConvertRequest) {
@@ -63,7 +64,7 @@ class ConvertTask(context: Context, request: ConvertRequest) {
             emit(Phase.CONVERTING)
             val result = AudioCore.convert(imported.single().file, File(dir, name),
                 request.rate, request.channels, request.depth,
-                request.format, request.bitrate, request.compression,
+                request.format, request.bitrate, request.compression, request.options,
                 object : AudioCore.ConcatenationCallback {
                     override fun keepGoing() = active()
                     override fun onProgress(percent: Int) {
