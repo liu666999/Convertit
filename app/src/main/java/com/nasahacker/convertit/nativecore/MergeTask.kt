@@ -1,0 +1,92 @@
+package com.nasahacker.convertit.nativecore
+
+import android.content.Context
+import android.net.Uri
+import java.io.File
+import java.io.InterruptedIOException
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Ordered, immutable job snapshot. UI may reorder the source list before starting. */
+data class MergeRequest(
+    val sources: List<Uri>,
+    val name: String,
+    val format: AudioCore.MergeFormat = AudioCore.MergeFormat.WAV,
+    val rate: Int = 48000,
+    val channels: Int = 2,
+    val depth: Int = 24,
+    val gapMs: Int = 0,
+    val bitrate: Int = 192,
+    val compression: Int = 5,
+    val destinationTree: Uri? = null
+)
+
+class MergeTask(context: Context, request: MergeRequest) {
+    private val context = context.applicationContext
+    private val request = request.copy(sources = request.sources.toList())
+    private val cancelled = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    enum class Phase { IMPORTING, MERGING, EXPORTING, COMPLETED, CANCELLED, FAILED }
+    data class Progress(val phase: Phase, val percent: Int? = null)
+    fun cancel() { cancelled.set(true) }
+    private fun active() = !cancelled.get()
+    private fun checkActive() {
+        if (!active()) throw InterruptedIOException("Merge cancelled")
+    }
+
+    /** Execute on an IO worker. A task is single-use; retry with a new instance. */
+    fun run(report: (Progress) -> Unit): Uri {
+        check(started.compareAndSet(false, true))
+        require(request.sources.size in 2..1000)
+        require(request.name.isNotBlank() && request.name.length <= 120 &&
+            '/' !in request.name && '\\' !in request.name && '\u0000' !in request.name)
+        val imported = mutableListOf<AudioImport.ImportedAudio>()
+        var workspace: File? = null
+        fun emit(phase: Phase, percent: Int? = null) {
+            // Observers must not interrupt storage publication or JNI callbacks.
+            runCatching { report(Progress(phase, percent)) }
+        }
+        try {
+            checkActive()
+            val dir = AudioCache.newWorkspace(context)
+            workspace = dir
+            request.sources.forEachIndexed { index, uri ->
+                checkActive()
+                emit(Phase.IMPORTING, index * 100 / request.sources.size)
+                imported.add(AudioImport.importUri(context, uri, ::active))
+            }
+            val (extension, mime) = when (request.format) {
+                AudioCore.MergeFormat.WAV -> "wav" to "audio/wav"
+                AudioCore.MergeFormat.FLAC -> "flac" to "audio/flac"
+                AudioCore.MergeFormat.MP3 -> "mp3" to "audio/mpeg"
+                AudioCore.MergeFormat.AAC -> "aac" to "audio/aac"
+                AudioCore.MergeFormat.M4A -> "m4a" to "audio/mp4"
+                AudioCore.MergeFormat.OGG -> "ogg" to "audio/ogg"
+                AudioCore.MergeFormat.OPUS -> "opus" to "audio/ogg"
+            }
+            val name = request.name.removeSuffix(".$extension") + ".$extension"
+            emit(Phase.MERGING)
+            val result = AudioCore.concatenate(imported.map { it.file }, File(dir, name),
+                request.rate, request.channels, request.depth, request.gapMs,
+                request.format, request.bitrate, request.compression,
+                object : AudioCore.ConcatenationCallback {
+                    override fun keepGoing() = active()
+                    override fun onProgress(percent: Int) {
+                        emit(Phase.MERGING, percent.takeIf { it in 0..100 })
+                    }
+                })
+            checkActive()
+            emit(Phase.EXPORTING)
+            val uri = request.destinationTree?.let {
+                AudioExport.exportToTree(context, result, it, name, mime, ::active)
+            } ?: AudioExport.exportToMediaStore(context, result, name, mime, ::active)
+            emit(Phase.COMPLETED, 100)
+            return uri
+        } catch (e: Exception) {
+            emit(if (active()) Phase.FAILED else Phase.CANCELLED)
+            throw e
+        } finally {
+            imported.forEach { runCatching { it.close() } }
+            workspace?.deleteRecursively()
+        }
+    }
+}
