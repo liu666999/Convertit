@@ -39,7 +39,7 @@ class ToolsActivity : ComponentActivity() {
                 TextButton(onClick = { page = 0 }) { Text("拼接") }
                 TextButton(onClick = { page = 1 }) { Text("语音识别") }
             }
-            if (page == 0) MergePanel() else Text("离线语音识别：模型管理与识别界面正在接入")
+            if (page == 0) MergePanel() else SpeechPanel()
         }
     }
 
