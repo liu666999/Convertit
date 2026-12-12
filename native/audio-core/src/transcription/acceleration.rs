@@ -13,8 +13,8 @@ pub enum SelectionError { Unavailable }
 pub fn select(engine:EngineKind,preference:Preference,c:Capabilities)->Result<Backend,SelectionError>{
     let supported=|b|match (engine,b){
         (_,Backend::Cpu)=>c.cpu,
-        (EngineKind::SherpaOnnx,Backend::QnnHtp)=>c.qnn_htp,
-        (EngineKind::SherpaOnnx,Backend::QnnGpu)=>c.qnn_gpu,
+        (EngineKind::SherpaOnnx|EngineKind::WhisperOnnx,Backend::QnnHtp)=>c.qnn_htp,
+        (EngineKind::SherpaOnnx|EngineKind::WhisperOnnx,Backend::QnnGpu)=>c.qnn_gpu,
         (EngineKind::Whisper,Backend::Vulkan)=>c.vulkan,
         _=>false,
     };
@@ -39,6 +39,7 @@ mod tests{
         let c=Capabilities{qnn_htp:true,qnn_gpu:true,vulkan:true,cpu:true};
         assert_eq!(select(EngineKind::SherpaOnnx,Preference::Auto,c),Ok(Backend::QnnHtp));
         assert_eq!(select(EngineKind::Whisper,Preference::Auto,c),Ok(Backend::Vulkan));
+        assert_eq!(select(EngineKind::WhisperOnnx,Preference::QnnHtp,c),Ok(Backend::QnnHtp));
         assert_eq!(select(EngineKind::Whisper,Preference::QnnHtp,c),Err(SelectionError::Unavailable));
     }
     #[test]

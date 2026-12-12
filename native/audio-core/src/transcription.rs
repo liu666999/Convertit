@@ -121,9 +121,9 @@ pub mod whisper;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum EngineKind { Whisper, SherpaOnnx, WhisperOnnx }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Language { Auto, Chinese, English }
+pub enum Language { Auto, Chinese, English, Japanese, Korean, Cantonese, French, German, Spanish, Russian, Italian, Portuguese, Thai, Vietnamese, Indonesian, Arabic, Hindi, Turkish }
 impl Language {
-    pub fn code(self)->&'static str{match self{Self::Auto=>"auto",Self::Chinese=>"zh",Self::English=>"en"}}
+    pub fn code(self)->&'static str{match self{Self::Auto=>"auto",Self::Chinese=>"zh",Self::English=>"en",Self::Japanese=>"ja",Self::Korean=>"ko",Self::Cantonese=>"yue",Self::French=>"fr",Self::German=>"de",Self::Spanish=>"es",Self::Russian=>"ru",Self::Italian=>"it",Self::Portuguese=>"pt",Self::Thai=>"th",Self::Vietnamese=>"vi",Self::Indonesian=>"id",Self::Arabic=>"ar",Self::Hindi=>"hi",Self::Turkish=>"tr"}}
 }
 #[derive(Debug,PartialEq,Eq)]
 pub enum RecognitionError { InvalidArgument, Cancelled, BackendUnavailable, Backend(String), InvalidTimeline }
@@ -200,13 +200,23 @@ pub mod acceleration;
 pub fn recognize_file(input:&str, recognizer:&mut dyn Recognizer, language:Language,
     threads:u32, mut keep_going:impl FnMut()->bool, mut progress:impl FnMut(u64))
     ->Result<Vec<Segment>,RecognitionError>{
-    if !(1..=64).contains(&threads){return Err(RecognitionError::InvalidArgument);}
+    recognize_file_with_options(input,recognizer,language,threads,30,false,&mut keep_going,&mut progress)
+}
+/// Fixed windows preserve the absolute sample timeline. Quiet-window skipping is opt-in,
+/// not speech activity detection; do not use it for quiet or heavily mixed vocals.
+#[cfg(feature="ffmpeg")]
+pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, language:Language,
+    threads:u32, chunk_seconds:u32, skip_quiet:bool, mut keep_going:impl FnMut()->bool, mut progress:impl FnMut(u64))
+    ->Result<Vec<Segment>,RecognitionError>{
+    if !(1..=64).contains(&threads)||!(5..=30).contains(&chunk_seconds){return Err(RecognitionError::InvalidArgument);}
     let active=std::cell::RefCell::new(&mut keep_going);
     let mut segments:Vec<Segment>=Vec::new();
     let mut failure=None;
-    let decoded=stream_speech_pcm(input,480000,|offset,pcm|{
+    let decoded=stream_speech_pcm(input,chunk_seconds as usize*16000,|offset,pcm|{
         let start=offset/16;
         let end=offset.saturating_add(pcm.len() as u64)/16;
+        if !(active.borrow_mut())(){failure=Some(RecognitionError::Cancelled);return false;}
+        if skip_quiet && pcm.iter().all(|x|x.abs() <= 0.001){progress(end);return true;}
         let result=recognizer.recognize_chunk(pcm,start,language,threads,&mut ||(active.borrow_mut())());
         match result{
             Ok(items)=>{
@@ -243,7 +253,7 @@ impl Recognizer for sherpa::Context{
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
@@ -251,9 +261,12 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let input:String=env.get_string(&input).map_err(|e|e.to_string())?.into();
         let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
         let tokens:String=env.get_string(&tokens).map_err(|e|e.to_string())?.into();
-        let language=match language{0=>Language::Auto,1=>Language::Chinese,2=>Language::English,_=>return Err("Invalid language".into())};
+        let language=match language{0=>Language::Auto,1=>Language::Chinese,2=>Language::English,3=>Language::Japanese,4=>Language::Korean,5=>Language::Cantonese,6=>Language::French,7=>Language::German,8=>Language::Spanish,9=>Language::Russian,10=>Language::Italian,11=>Language::Portuguese,12=>Language::Thai,13=>Language::Vietnamese,14=>Language::Indonesian,15=>Language::Arabic,16=>Language::Hindi,17=>Language::Turkish,_=>return Err("Invalid language".into())};
+        if engine==1 && !matches!(language,Language::Auto|Language::Chinese|Language::English|Language::Japanese|Language::Korean|Language::Cantonese){return Err("Language not supported by SenseVoice".into());}
+        if engine!=1 && language==Language::Cantonese{return Err("Cantonese selection requires SenseVoice".into());}
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
+        if !(5..=30).contains(&chunk_seconds){return Err("Invalid chunk duration".into());}
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
         if policy<0 || policy>>3>4 || (policy & 6)==6 || (preference!=1 && (policy& !1)!=0) {return Err("Invalid QNN policy".into());}
         if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
@@ -294,7 +307,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         };
         env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
         let shared=std::cell::RefCell::new(&mut env);
-        let segments=recognize_file(&input,backend.as_mut(),language,threads as u32,
+        let segments=recognize_file_with_options(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
         ).map_err(|e|format!("{e:?}"))?;

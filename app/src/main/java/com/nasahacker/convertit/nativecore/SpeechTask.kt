@@ -10,7 +10,8 @@ data class SpeechRequest(val source: Uri, val modelId: String, val engine: Speec
     val language: SpeechCore.Language = SpeechCore.Language.AUTO, val threads: Int = 4,
     val format: SpeechCore.Format = SpeechCore.Format.TXT,
     val acceleration: SpeechCore.Acceleration = SpeechCore.Acceleration.AUTO,
-    val qnn: SpeechCore.QnnOptions = SpeechCore.QnnOptions())
+    val qnn: SpeechCore.QnnOptions = SpeechCore.QnnOptions(),
+    val options: SpeechCore.RecognitionOptions = SpeechCore.RecognitionOptions())
 
 class SpeechTask(context: Context, private val request: SpeechRequest) {
     private val context = context.applicationContext
@@ -51,7 +52,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 checkActive()
                 emit(Phase.RECOGNIZING)
                 SpeechCore.transcribe(source, model.model, model.tokens, request.engine,
-                    request.language, request.threads, request.format, request.acceleration, request.qnn, object : SpeechCore.Callback {
+                    request.language, request.threads, request.format, request.acceleration, request.qnn, request.options, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
                         override fun onBackend(id: Int) { backend = SpeechCore.Acceleration.values().getOrNull(id); emit(Phase.RECOGNIZING) }
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }

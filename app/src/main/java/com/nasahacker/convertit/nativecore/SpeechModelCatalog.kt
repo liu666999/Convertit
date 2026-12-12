@@ -4,9 +4,15 @@ package com.nasahacker.convertit.nativecore
  * SHA-256 checked against upstream file metadata. No implicit download. */
 object SpeechModelCatalog {
     data class Preset(val id: String, val label: String, val source: SpeechModels.RemoteSource, val tokens: SpeechModels.RemoteSource? = null)
-    data class OnnxPreset(val id: String,val label: String,val repository: String,val revision: String,val stem: String)
+    data class OnnxPreset(val id: String,val label: String,val repository: String,val revision: String,val stem: String,val int8: Boolean = true)
     val whisperOnnx = listOf(
-        OnnxPreset("whisper-onnx-tiny-int8","Tiny INT8 · 多语言 · 约 104 MB","csukuangfj/sherpa-onnx-whisper-tiny","65176e2deb88badc814a94058666cadccc29b61c","tiny")
+        OnnxPreset("whisper-onnx-tiny-int8","Tiny INT8 · 多语言","csukuangfj/sherpa-onnx-whisper-tiny","65176e2deb88badc814a94058666cadccc29b61c","tiny"),
+        OnnxPreset("whisper-onnx-base-int8","Base INT8 · 约 161 MB","csukuangfj/sherpa-onnx-whisper-base","3131738fa98481212478f297e8a5264a58431bc2","base"),
+        OnnxPreset("whisper-onnx-small-int8","Small INT8 · 约 375 MB","csukuangfj/sherpa-onnx-whisper-small","8f3c18b358db4d1f2fc1eae49d75cd20989e4309","small"),
+        OnnxPreset("whisper-onnx-medium-int8","Medium INT8 · 约 946 MB","csukuangfj/sherpa-onnx-whisper-medium","5ce006117ee462612717129f32b0b23a88af0c96","medium"),
+        OnnxPreset("whisper-onnx-large-v3-int8","Large V3 INT8 · 约 1.78 GB","csukuangfj/sherpa-onnx-whisper-large-v3","2a6507094dd6020d939d78e3f1834a1d06267fca","large-v3"),
+        OnnxPreset("whisper-onnx-base-fp32","Base FP32 · 约 293 MB","csukuangfj/sherpa-onnx-whisper-base","3131738fa98481212478f297e8a5264a58431bc2","base",false),
+        OnnxPreset("whisper-onnx-small-fp32","Small FP32 · 约 970 MB","csukuangfj/sherpa-onnx-whisper-small","8f3c18b358db4d1f2fc1eae49d75cd20989e4309","small",false)
     )
     data class OnnxFiles(val encoder: SpeechModels.RemoteSource,val decoder: SpeechModels.RemoteSource,val tokens: SpeechModels.RemoteSource)
     /** Use the official, immutable HF tree revision. LFS SHA-256 for ONNX, Git blob ID for the ordinary token file. */
@@ -45,7 +51,8 @@ object SpeechModelCatalog {
                 require(git.matches(Regex("[a-fA-F0-9]{40}")))
                 return SpeechModels.RemoteSource(url,bytes,"",git)
             }
-            return OnnxFiles(file("${preset.stem}-encoder.int8.onnx",true),file("${preset.stem}-decoder.int8.onnx",true),file("${preset.stem}-tokens.txt",false))
+            val suffix = if (preset.int8) ".int8.onnx" else ".onnx"
+            return OnnxFiles(file("${preset.stem}-encoder$suffix",true),file("${preset.stem}-decoder$suffix",true),file("${preset.stem}-tokens.txt",false))
         } finally { connection.disconnect() }
     }
     private const val ROOT = "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/"

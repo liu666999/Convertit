@@ -54,6 +54,11 @@ internal fun SpeechPanel() {
         if (!probing && acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO
     }
     var language by rememberSaveable { mutableStateOf(SpeechCore.Language.AUTO) }
+    val languages = SpeechCore.languages(engine)
+    LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
+    var chunkSeconds by rememberSaveable { mutableStateOf(30) }
+    var skipQuiet by rememberSaveable { mutableStateOf(false) }
+    var advancedRecognition by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf(SpeechCore.Format.TXT) }
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
@@ -158,8 +163,17 @@ internal fun SpeechPanel() {
                 style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) Text("精度设置不会重新量化模型。INT8/INT4 取决于模型本身及运行库支持。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        ParameterChoice("识别语言",SpeechCore.Language.entries,language,!busy,
-            display = { when(it) { SpeechCore.Language.AUTO -> "自动识别"; SpeechCore.Language.CHINESE -> "中文"; SpeechCore.Language.ENGLISH -> "英语" } }) { language = it }
+        ParameterChoice("识别语言",languages,language,!busy,display = { it.label }) { language = it }
+        ParameterRow("识别分段与静音过滤","${chunkSeconds}s · " + if(skipQuiet) "静音过滤" else "完整识别",!busy) { advancedRecognition = true }
+        if (advancedRecognition) AlertDialog(onDismissRequest = { advancedRecognition = false },title = { Text("识别高级设置") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ParameterChoice("识别窗口",listOf(5,10,15,20,25,30),chunkSeconds,!busy,display = { "$it 秒" }) { chunkSeconds = it }
+                Text("较短窗口可降低单次输入量并缩短取消等待，但可能影响上下文和准确率。ONNX 引擎字幕仍以窗口为时间范围。",style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("跳过近乎无声的窗口",Modifier.weight(1f)); Switch(skipQuiet,{skipQuiet = it},enabled = !busy)
+                }
+                Text("仅过滤峰值不超过 -60 dBFS 的整段音频，不是 VAD。默认关闭，低音量人声可能被跳过。",style = MaterialTheme.typography.bodySmall)
+            } },confirmButton = { TextButton(onClick = { advancedRecognition = false }) { Text("完成") } })
         ParameterRow("推理线程",threads,!busy) { threadDialog = true }
         if (threadDialog) AlertDialog(onDismissRequest = { threadDialog = false },title = { Text("推理线程") },
             text = { Column {
@@ -167,8 +181,8 @@ internal fun SpeechPanel() {
                 OutlinedTextField(threads,{ threads = it.filter(Char::isDigit).take(2) },label = { Text("线程数（1–64）") },singleLine = true)
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
-        PrimaryAction("开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && (threads.toIntOrNull() ?: 0) in 1..64) {
-                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance)))
+        PrimaryAction("开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
+                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet)))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
                     var summary = ""

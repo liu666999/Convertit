@@ -46,7 +46,7 @@ impl Context{
         NonNull::new(unsafe{convertit_whisper_open(path.as_ptr())}).map(Self).ok_or(Error::ModelLoad)
     }
     pub fn recognize(&mut self,pcm:&[f32],offset_ms:u64,language:&str,threads:u32,mut keep_going:impl FnMut()->bool)->Result<Vec<Segment>,Error>{
-        if pcm.is_empty()||pcm.len()>480000||!(1..=64).contains(&threads)||!matches!(language,"auto"|"zh"|"en")||pcm.iter().any(|x|!x.is_finite()||x.abs()>1.0){return Err(Error::InvalidArgument);}
+        if pcm.is_empty()||pcm.len()>480000||!(1..=64).contains(&threads)||!matches!(language,"auto"|"zh"|"en"|"ja"|"ko"|"fr"|"de"|"es"|"ru"|"it"|"pt"|"th"|"vi"|"id"|"ar"|"hi"|"tr")||pcm.iter().any(|x|!x.is_finite()||x.abs()>1.0){return Err(Error::InvalidArgument);}
         let lang=CString::new(language).map_err(|_|Error::InvalidArgument)?;
         let mut state=State{segments:Vec::new(),cancel:&mut keep_going,error:None,offset:offset_ms};
         let ptr=(&mut state as *mut State<'_>).cast();
