@@ -24,6 +24,7 @@ export LDFLAGS="-Wl,-z,max-page-size=16384"
 ogg="$(realpath "${5:?libogg source required}")"
 vorbis="$(realpath "${6:?libvorbis source required}")"
 opus="$(realpath "${7:?libopus source required}")"
+amr="$(realpath "${8:?opencore-amr source required}")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/lame" "$work/ffmpeg"
@@ -35,7 +36,7 @@ export PKG_CONFIG_PATH=""
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 export CPPFLAGS="-I$prefix/include"
 export LDFLAGS="-L$prefix/lib -Wl,-z,max-page-size=16384"
-for component in ogg vorbis opus; do
+for component in ogg vorbis opus amr; do
   mkdir "$work/$component"
   cd "$work/$component"
   source_dir="${!component}"
@@ -52,7 +53,7 @@ export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
   --enable-cross-compile --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" \
   --sysroot="$toolchain/sysroot" --enable-pic --enable-static --disable-shared \
   --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-network \
-  --disable-asm --enable-libmp3lame --enable-libvorbis --enable-libopus --pkg-config-flags=--static --extra-cflags="-I$prefix/include -fPIC" \
+  --disable-asm --enable-libmp3lame --enable-libvorbis --enable-libopus --enable-version3 --enable-libopencore-amrnb --enable-libopencore-amrwb --pkg-config-flags=--static --extra-cflags="-I$prefix/include -fPIC" \
   --extra-ldflags="-L$prefix/lib -Wl,-z,max-page-size=16384"
 make -j"$(nproc)"
 make install

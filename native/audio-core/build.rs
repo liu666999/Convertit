@@ -10,7 +10,7 @@ fn main() {
         println!("cargo:rerun-if-changed=../ffmpeg/encode.c");
         cc::Build::new().include(prefix.join("include")).file("../ffmpeg/probe.c").file("../ffmpeg/decode.c").file("../ffmpeg/encode.c").compile("convertit_ffmpeg_probe");
         println!("cargo:rustc-link-search=native={}", prefix.join("lib").display());
-        for lib in ["avformat", "avcodec", "swresample", "avutil", "mp3lame", "vorbisenc", "vorbis", "ogg", "opus"] {
+        for lib in ["avformat", "avcodec", "swresample", "avutil", "mp3lame", "vorbisenc", "vorbis", "ogg", "opus", "opencore-amrnb", "opencore-amrwb"] {
             println!("cargo:rustc-link-lib=static={lib}");
         }
         println!("cargo:rustc-link-lib=m");
