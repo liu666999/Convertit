@@ -19,6 +19,15 @@ fn main() {
             println!("cargo:rustc-link-lib=z");
         }
     }
+    println!("cargo:rerun-if-env-changed=WHISPER_PREFIX");
+    if env::var_os("CARGO_FEATURE_WHISPER").is_some() {
+        let prefix=PathBuf::from(env::var_os("WHISPER_PREFIX").expect("Set WHISPER_PREFIX to target-specific whisper.cpp installation"));
+        println!("cargo:rerun-if-changed=whisper_bridge.cpp");
+        cc::Build::new().cpp(true).std("c++17").include(prefix.join("include")).file("whisper_bridge.cpp").compile("convertit_whisper_bridge");
+        println!("cargo:rustc-link-search=native={}",prefix.join("lib").display());
+        for lib in ["whisper","ggml","ggml-cpu","ggml-base"] {println!("cargo:rustc-link-lib=static={lib}");}
+        println!("cargo:rustc-link-lib=m");
+    }
     if env::var_os("CARGO_FEATURE_SILK").is_none() { return; }
     let root = PathBuf::from(env::var_os("SILK_SDK_DIR").expect("Set SILK_SDK_DIR to the pinned SDK silk directory"));
     let mut build = cc::Build::new();

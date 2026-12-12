@@ -12,6 +12,7 @@ jni = "0.21"
 [features]
 silk = []
 ffmpeg = []
+whisper = []
 
 [build-dependencies]
 cc = "1"

@@ -114,3 +114,6 @@ mod pcm_tests{
         assert!(stream_speech_pcm(path.to_str().unwrap(),3000,|_,_|false,||true).is_err());
     }
 }
+
+#[cfg(feature="whisper")]
+pub mod whisper;
