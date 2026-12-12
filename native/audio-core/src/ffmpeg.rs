@@ -1101,3 +1101,61 @@ mod metadata_tests{
         assert_eq!(c.tags[0].scope,MetadataScope::Container);
     }
 }
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct CoverArt {
+    pub data:Vec<u8>,
+    pub codec:String,
+    pub width:Option<u32>,
+    pub height:Option<u32>,
+}
+impl CoverArt {
+    pub fn mime_type(&self)->Option<&'static str>{
+        match self.codec.as_str(){
+            "mjpeg"=>Some("image/jpeg"),"png"=>Some("image/png"),
+            "webp"=>Some("image/webp"),"bmp"=>Some("image/bmp"),
+            "gif"=>Some("image/gif"),"tiff"=>Some("image/tiff"),_=>None
+        }
+    }
+}
+extern "C" {
+    fn convertit_read_covers(path:*const c_char,
+        sink:extern "C" fn(*mut c_void,*const u8,i32,*const c_char,i32,i32)->i32,
+        opaque:*mut c_void)->i32;
+}
+struct CoverCollector { covers:Vec<CoverArt>, bytes:usize }
+extern "C" fn collect_cover(opaque:*mut c_void,data:*const u8,size:i32,codec:*const c_char,width:i32,height:i32)->i32{
+    if opaque.is_null()||data.is_null()||codec.is_null()||size<=0{return 1;}
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let c=unsafe{&mut *(opaque as *mut CoverCollector)};
+        let n=size as usize;
+        let Some(total)=c.bytes.checked_add(n) else{return 1;};
+        if n>16*1024*1024||total>32*1024*1024||c.covers.len()>=16{return 1;}
+        let codec=unsafe{std::ffi::CStr::from_ptr(codec)}.to_string_lossy().into_owned();
+        let data=unsafe{std::slice::from_raw_parts(data,n)}.to_vec();
+        c.covers.push(CoverArt{data,codec,width:u32::try_from(width).ok().filter(|&v|v>0),height:u32::try_from(height).ok().filter(|&v|v>0)});
+        c.bytes=total;
+        0
+    })).unwrap_or(1)
+}
+pub fn read_covers(path:&str)->Result<Vec<CoverArt>,DecodeError>{
+    let path=CString::new(path).map_err(|_|DecodeError::InvalidArgument)?;
+    let mut c=CoverCollector{covers:Vec::new(),bytes:0};
+    let ret=unsafe{convertit_read_covers(path.as_ptr(),collect_cover,(&mut c as *mut CoverCollector).cast())};
+    if ret<0{Err(DecodeError::Native(ret))}else{Ok(c.covers)}
+}
+#[cfg(test)]
+mod cover_tests{
+    use super::*;
+    #[test]
+    fn preserves_bytes_and_rejects_oversize(){
+        let mut c=CoverCollector{covers:Vec::new(),bytes:0};
+        let codec=CString::new("png").unwrap();
+        let data=[1u8,2,3];
+        let p=(&mut c as *mut CoverCollector).cast();
+        assert_eq!(collect_cover(p,data.as_ptr(),3,codec.as_ptr(),100,200),0);
+        assert_eq!(c.covers[0].data,data.to_vec());
+        assert_eq!(c.covers[0].mime_type(),Some("image/png"));
+        assert_eq!(collect_cover(p,data.as_ptr(),17*1024*1024,codec.as_ptr(),0,0),1);
+    }
+}
