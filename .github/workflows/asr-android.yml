@@ -1,0 +1,60 @@
+name: ASR Android ARM64
+on:
+  push:
+    paths:
+      - 'native/audio-core/**'
+      - '.github/workflows/asr-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build Whisper for Android
+        run: |
+          git clone https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
+          git -C "$RUNNER_TEMP/whisper" checkout --detach a8d002cfd879315632a579e73f0148d06959de36
+          cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/whisper-build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/whisper-prefix" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_VULKAN=OFF
+          cmake --build "$RUNNER_TEMP/whisper-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/whisper-build"
+          echo "WHISPER_PREFIX=$RUNNER_TEMP/whisper-prefix" >> "$GITHUB_ENV"
+      - name: Prepare Sherpa Android runtime
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.20/sherpa-onnx-v1.12.20-android.tar.bz2
+          mkdir sherpa-unpack sherpa-prefix
+          tar -xjf sherpa.tar.bz2 -C sherpa-unpack
+          find sherpa-unpack -name '*.so' -o -name c-api.h
+          header=$(find sherpa-unpack -path '*/sherpa-onnx/c-api/c-api.h' -print -quit)
+          if [ -n "$header" ]; then
+            cp -a "${header%/sherpa-onnx/c-api/c-api.h}" sherpa-prefix/include
+          else
+            mkdir -p sherpa-prefix/include/sherpa-onnx/c-api
+            curl --fail --location -o sherpa-prefix/include/sherpa-onnx/c-api/c-api.h https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f/sherpa-onnx/c-api/c-api.h
+          fi
+          lib=$(find sherpa-unpack -path '*/arm64-v8a/libsherpa-onnx-c-api.so' -print -quit)
+          test -n "$lib"
+          cp -a "$(dirname "$lib")" sherpa-prefix/lib
+          echo "SHERPA_PREFIX=$RUNNER_TEMP/sherpa-prefix" >> "$GITHUB_ENV"
+      - name: Cross compile both ASR backends
+        working-directory: native/audio-core
+        run: |
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a -p 21 build --release --features whisper,sherpa
+      - name: Inspect ELF dependencies and alignment
+        run: |
+          readelf -h native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so
+          readelf -d native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so
+          readelf -lW native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so
+          for lib in "$SHERPA_PREFIX"/lib/*.so; do
+            echo "$lib"
+            readelf -d "$lib"
+            readelf -lW "$lib"
+          done
