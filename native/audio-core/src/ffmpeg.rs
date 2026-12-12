@@ -850,7 +850,12 @@ pub fn encode_precision_flac(input: &str, output: &std::path::Path,
     encode_flac_tagged(input,output,options,&[],keep_going)
 }
 pub fn encode_flac_tagged(input:&str,output:&std::path::Path,options:FlacOptions,tags:&[MetadataTag],
+    keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    encode_flac_with_covers(input,output,options,tags,&[],keep_going)
+}
+pub fn encode_flac_with_covers(input:&str,output:&std::path::Path,options:FlacOptions,tags:&[MetadataTag],covers:&[CoverArt],
     mut keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let pictures=native_covers(covers)?;
     let native_tags=NativeTags::new(tags)?;
     let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
     let rate = options.sample_rate.unwrap_or(source.audio.sample_rate);
@@ -869,8 +874,8 @@ pub fn encode_flac_tagged(input:&str,output:&std::path::Path,options:FlacOptions
     drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
     let result = (|| {
         let mut ptr = std::ptr::null_mut();
-        let status = unsafe { convertit_flac_open_tagged(&mut ptr,path.as_ptr(),rate as i32,channels as i32,
-            depth.bits() as i32,u64::from(layout.mask),options.compression as i32,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32) };
+        let status = unsafe { convertit_flac_open_with_covers(&mut ptr,path.as_ptr(),rate as i32,channels as i32,
+            depth.bits() as i32,u64::from(layout.mask),options.compression as i32,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32,pictures.as_ptr(),pictures.len() as i32) };
         if status < 0 { return Err(WavError::Decode(DecodeError::Native(status))); }
         if ptr.is_null() { return Err(WavError::InvalidArgument); }
         let encoder = FlacEncoder(ptr);
@@ -984,7 +989,13 @@ pub fn encode_lossy_mode(input: &str, output: &std::path::Path, options: LossyOp
     encode_lossy_tagged(input,output,options,control,&[],keep_going)
 }
 pub fn encode_lossy_tagged(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,tags:&[MetadataTag],
+    keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    encode_lossy_with_covers(input,output,options,control,tags,&[],keep_going)
+}
+pub fn encode_lossy_with_covers(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,tags:&[MetadataTag],covers:&[CoverArt],
     mut keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    if !covers.is_empty() && options.format!=OutputFormat::M4a{return Err(WavError::InvalidArgument);}
+    let pictures=native_covers(covers)?;
     if options.format==OutputFormat::Aac && !tags.is_empty(){return Err(WavError::InvalidArgument);}
     let native_tags=NativeTags::new(tags)?;
     let (format,bitrate,mode,quality)=rate_control_params(options,control).map_err(WavError::Decode)?;
@@ -997,7 +1008,7 @@ pub fn encode_lossy_tagged(input:&str,output:&std::path::Path,options:LossyOptio
     drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
     let result=(|| {
         let mut ptr=std::ptr::null_mut();
-        let ret=unsafe {convertit_lossy_open_tagged(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate,mode,quality,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32)};
+        let ret=unsafe {if pictures.is_empty(){convertit_lossy_open_tagged(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate,mode,quality,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32)}else{convertit_m4a_open_with_covers(&mut ptr,path.as_ptr(),options.sample_rate as i32,channels as i32,bitrate,mode,quality,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32,pictures.as_ptr(),pictures.len() as i32)}};
         if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
         if ptr.is_null(){return Err(WavError::InvalidArgument);}
         let encoder=FlacEncoder(ptr);
@@ -1350,4 +1361,36 @@ pub fn encode_ogg_with_covers(input:&str,output:&std::path::Path,options:LossyOp
         tags.push(MetadataTag{key:"METADATA_BLOCK_PICTURE".into(),value:picture_block::base64(&block),scope:MetadataScope::AudioStream});
     }
     encode_lossy_tagged(input,output,options,control,&tags,keep_going)
+}
+
+#[repr(C)]
+struct NativeCover<'a>{
+    data:*const u8,size:i32,codec:i32,width:i32,height:i32,
+    _borrow:std::marker::PhantomData<&'a [u8]>,
+}
+fn native_covers(covers:&[CoverArt])->Result<Vec<NativeCover<'_>>,WavError>{
+    if covers.len()>16{return Err(WavError::InvalidArgument);}
+    let mut total=0usize;
+    covers.iter().map(|c|{
+        total=total.checked_add(c.data.len()).ok_or(WavError::InvalidArgument)?;
+        if total>32*1024*1024||c.data.is_empty()||c.data.len()>0xffff00{return Err(WavError::InvalidArgument);}
+        let codec=match c.mime_type(){Some("image/jpeg")=>1,Some("image/png")=>2,_=>return Err(WavError::InvalidArgument)};
+        let dim=|v:Option<u32>|v.and_then(|n|i32::try_from(n).ok()).filter(|&n|n>0).ok_or(WavError::InvalidArgument);
+        Ok(NativeCover{data:c.data.as_ptr(),size:c.data.len() as i32,codec,width:dim(c.width)?,height:dim(c.height)?,_borrow:std::marker::PhantomData})
+    }).collect()
+}
+extern "C"{
+    fn convertit_flac_open_with_covers(out:*mut *mut c_void,path:*const c_char,rate:i32,channels:i32,bits:i32,mask:u64,compression:i32,keys:*const *const c_char,values:*const *const c_char,count:i32,covers:*const NativeCover<'_>,cover_count:i32)->i32;
+    fn convertit_m4a_open_with_covers(out:*mut *mut c_void,path:*const c_char,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32,keys:*const *const c_char,values:*const *const c_char,count:i32,covers:*const NativeCover<'_>,cover_count:i32)->i32;
+}
+pub fn encode_flac_preserving_metadata(input:&str,output:&std::path::Path,options:FlacOptions,keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let tags=read_metadata(input).map_err(WavError::Decode)?;
+    let covers=read_covers(input).map_err(WavError::Decode)?;
+    encode_flac_with_covers(input,output,options,&tags,&covers,keep_going)
+}
+pub fn encode_m4a_preserving_metadata(input:&str,output:&std::path::Path,options:LossyOptions,control:RateControl,keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    if options.format!=OutputFormat::M4a{return Err(WavError::InvalidArgument);}
+    let tags=read_metadata(input).map_err(WavError::Decode)?;
+    let covers=read_covers(input).map_err(WavError::Decode)?;
+    encode_lossy_with_covers(input,output,options,control,&tags,&covers,keep_going)
 }
