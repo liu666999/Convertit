@@ -190,3 +190,91 @@ mod mp3 {
     }
 }
 pub use mp3::{encode_mp3, Mp3Error};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat { Mp3, Wav, Flac, Aac, M4a, Ogg, Opus }
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConversionOptions {
+    pub format: OutputFormat,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bitrate_kbps: u32,
+}
+
+#[derive(Debug)]
+pub enum WavError {
+    InvalidArgument,
+    TooLarge,
+    Decode(DecodeError),
+    Io(std::io::Error),
+}
+
+fn wav_header(rate: u32, channels: u32, size: u32) -> [u8; 44] {
+    let mut h = [0u8; 44];
+    h[..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&(size + 36).to_le_bytes());
+    h[8..16].copy_from_slice(b"WAVEfmt ");
+    h[16..20].copy_from_slice(&16u32.to_le_bytes());
+    h[20..22].copy_from_slice(&1u16.to_le_bytes());
+    h[22..24].copy_from_slice(&(channels as u16).to_le_bytes());
+    h[24..28].copy_from_slice(&rate.to_le_bytes());
+    h[28..32].copy_from_slice(&(rate * channels * 2).to_le_bytes());
+    h[32..34].copy_from_slice(&((channels * 2) as u16).to_le_bytes());
+    h[34..36].copy_from_slice(&16u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&size.to_le_bytes());
+    h
+}
+
+pub fn encode_wav(input: &str, output: &std::path::Path, rate: u32, channels: u32,
+    mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
+    if !(8000..=192000).contains(&rate) || !(1..=2).contains(&channels) {
+        return Err(WavError::InvalidArgument);
+    }
+    let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?;
+    let result = (|| {
+        let mut writer = BufWriter::new(file);
+        writer.write_all(&wav_header(rate, channels, 0)).map_err(WavError::Io)?;
+        let mut size = 0u32;
+        let mut failure = None;
+        let mut bytes = Vec::with_capacity(8192);
+        let decoded = decode_pcm(input, rate, channels, |pcm| {
+            if !keep_going() { return false; }
+            let next = size.checked_add((pcm.len() * 2) as u32).filter(|n| *n <= u32::MAX - 36);
+            let Some(next) = next else { failure = Some(WavError::TooLarge); return false; };
+            for chunk in pcm.chunks(4096) {
+                bytes.clear();
+                for sample in chunk { bytes.extend_from_slice(&sample.to_le_bytes()); }
+                if let Err(e) = writer.write_all(&bytes) {
+                    failure = Some(WavError::Io(e)); return false;
+                }
+            }
+            size = next;
+            true
+        });
+        if let Some(error) = failure { return Err(error); }
+        decoded.map_err(WavError::Decode)?;
+        if size == 0 { return Err(WavError::InvalidArgument); }
+        writer.seek(SeekFrom::Start(0)).map_err(WavError::Io)?;
+        writer.write_all(&wav_header(rate, channels, size)).map_err(WavError::Io)?;
+        writer.flush().map_err(WavError::Io)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(output); }
+    result
+}
+
+#[cfg(test)]
+mod wav_tests {
+    use super::*;
+    #[test]
+    fn stereo_header() {
+        let h = wav_header(48000, 2, 192000);
+        assert_eq!(&h[..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()), 192036);
+        assert_eq!(u32::from_le_bytes(h[28..32].try_into().unwrap()), 192000);
+        assert_eq!(u16::from_le_bytes(h[32..34].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(h[40..44].try_into().unwrap()), 192000);
+    }
+}
