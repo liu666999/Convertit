@@ -206,9 +206,9 @@ int convertit_flac_capability(int rate, uint64_t mask, int bits, int compression
 }
 
 /* Validate the same encoder settings used by the legacy compressed output path. */
-int convertit_lossy_capability(int format, int rate, int channels, int bitrate) {
+int convertit_lossy_capability_mode(int format, int rate, int channels, int bitrate, int mode, int quality) {
     if (rate < 8000 || rate > 192000 || channels < 1 || channels > 2 ||
-        bitrate <= 0 || bitrate > 1000000) return AVERROR(EINVAL);
+        (mode == 0 && bitrate <= 0) || bitrate < 0 || bitrate > 1000000) return AVERROR(EINVAL);
     enum AVCodecID id;
     switch (format) {
         case 1: case 2: id = AV_CODEC_ID_AAC; break;
@@ -223,7 +223,8 @@ int convertit_lossy_capability(int format, int rate, int channels, int bitrate) 
     ctx->sample_rate = rate;
     ctx->time_base = (AVRational){1,rate};
     ctx->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
-    ctx->bit_rate = bitrate;
+    int config = configure_rate_control(ctx,id,mode,quality,bitrate);
+    if (config < 0) { avcodec_free_context(&ctx); return config; }
     av_channel_layout_default(&ctx->ch_layout,channels);
     if (format == 2) ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     int ret = avcodec_open2(ctx,codec,NULL);
@@ -243,4 +244,8 @@ int convertit_lossy_write_f64(Encoder *e, const double *pcm, int frames) {
 int convertit_lossy_open_mode(Encoder **out, const char *path, int format, int rate, int channels, int bitrate, int mode, int quality) {
     if (format < 1 || format > 4 || (mode == 0 && bitrate <= 0)) return AVERROR(EINVAL);
     return encoder_open(out,path,format,rate,channels,bitrate,0,0,0,1,mode,quality);
+}
+
+int convertit_lossy_capability(int format, int rate, int channels, int bitrate) {
+    return convertit_lossy_capability_mode(format,rate,channels,bitrate,0,0);
 }
