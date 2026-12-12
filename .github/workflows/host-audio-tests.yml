@@ -52,7 +52,7 @@ jobs:
           make -j2
           make install
           cd "$RUNNER_TEMP/ffmpeg-7.1.6"
-          PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-network --disable-asm --enable-libmp3lame --enable-libvorbis --enable-libopus --enable-version3 --enable-libopencore-amrnb --enable-libopencore-amrwb --pkg-config-flags=--static --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib"
+          PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-network --disable-asm --enable-libmp3lame --enable-libvorbis --enable-libopus --enable-version3 --enable-libopencore-amrnb --enable-libopencore-amrwb --disable-decoder=amrnb --disable-decoder=amrwb --pkg-config-flags=--static --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib"
           make -j2
           make install
       - name: Run complete Rust tests

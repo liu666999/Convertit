@@ -53,7 +53,7 @@ export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
   --enable-cross-compile --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" \
   --sysroot="$toolchain/sysroot" --enable-pic --enable-static --disable-shared \
   --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-network \
-  --disable-asm --enable-libmp3lame --enable-libvorbis --enable-libopus --enable-version3 --enable-libopencore-amrnb --enable-libopencore-amrwb --pkg-config-flags=--static --extra-cflags="-I$prefix/include -fPIC" \
+  --disable-asm --enable-libmp3lame --enable-libvorbis --enable-libopus --enable-version3 --enable-libopencore-amrnb --enable-libopencore-amrwb --disable-decoder=amrnb --disable-decoder=amrwb --pkg-config-flags=--static --extra-cflags="-I$prefix/include -fPIC" \
   --extra-ldflags="-L$prefix/lib -Wl,-z,max-page-size=16384"
 make -j"$(nproc)"
 make install
