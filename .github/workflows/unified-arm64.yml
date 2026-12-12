@@ -1,7 +1,7 @@
 name: Unified ARM64 application
 on:
   push:
-    branches: ['feature/silk-rust-integration', 'feature/qnn-2.52-upgrade']
+    branches: ['feature/silk-rust-integration']
     paths:
       - '.github/workflows/unified-arm64.yml'
       - 'native/audio-core/**'

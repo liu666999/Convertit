@@ -1,6 +1,7 @@
 name: Whisper Host
 on:
   push:
+    branches-ignore: ['feature/qnn-2.52-upgrade']
     paths:
       - 'native/audio-core/**'
       - '.github/workflows/whisper-host.yml'

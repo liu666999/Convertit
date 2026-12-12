@@ -4,6 +4,13 @@
 #include <dlfcn.h>
 #include <cstring>
 #include <cstdlib>
+#include <string>
+
+// Flags: bit 0 = strict, bit 1 = FP16, bit 2 = quantized-only HTP.
+static std::string qnn_provider(int backend,int policy) {
+    if ((backend != 1 && backend != 2) || policy < 0 || policy > 5 || (policy & 6) == 6 || (backend == 2 && (policy & 6))) return {};
+    return std::string(backend == 1 ? "qnn-htp:" : "qnn-gpu:") + ((policy & 1) ? "strict:" : "mixed:") + ((policy & 2) ? "fp16" : (policy & 4) ? "quantized" : "auto");
+}
 #include "sherpa-onnx/c-api/c-api.h"
 
 extern "C" {
@@ -24,15 +31,19 @@ int convertit_sherpa_qnn_flags() {
         return flags;
     } catch (...) { return 0; }
 }
-const void *convertit_sherpa_qnn_open(const char *model,const char *tokens,const char *language,int32_t threads,int backend) {
+const void *convertit_sherpa_qnn_open(const char *model,const char *tokens,const char *language,int32_t threads,int backend,int policy) {
     if(backend!=1 && backend!=2) return nullptr;
     if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) return nullptr;
-    return convertit_sherpa_open_provider(model,tokens,language,threads,backend==1?"qnn-htp":"qnn-gpu");
+    const auto provider=qnn_provider(backend,policy);
+    if(provider.empty()) return nullptr;
+    return convertit_sherpa_open_provider(model,tokens,language,threads,provider.c_str());
 }
 }
 
-extern "C" const void *convertit_sherpa_whisper_qnn_open(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads,int backend){
+extern "C" const void *convertit_sherpa_whisper_qnn_open(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads,int backend,int policy){
     if(backend!=1 && backend!=2) return nullptr;
     if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) return nullptr;
-    return convertit_sherpa_whisper_open_provider(encoder,decoder,tokens,language,threads,backend==1?"qnn-htp":"qnn-gpu");
+    const auto provider=qnn_provider(backend,policy);
+    if(provider.empty()) return nullptr;
+    return convertit_sherpa_whisper_open_provider(encoder,decoder,tokens,language,threads,provider.c_str());
 }

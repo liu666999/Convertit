@@ -35,6 +35,8 @@ internal fun SpeechPanel() {
     var probing by remember { mutableStateOf(true) }
     var probeRevision by remember { mutableStateOf(0) }
     var acceleration by rememberSaveable { mutableStateOf(SpeechCore.Acceleration.AUTO) }
+    var strategy by rememberSaveable { mutableStateOf(SpeechCore.QnnStrategy.MIXED) }
+    var precision by rememberSaveable { mutableStateOf(SpeechCore.HtpPrecision.AUTO) }
     val backends = capabilities[engine].orEmpty()
     LaunchedEffect(probeRevision) {
         probing = true
@@ -143,6 +145,15 @@ internal fun SpeechPanel() {
                 HardwareAccelerationPanel(engine,acceleration,capabilities,probing,probeStatus,!busy,
                     refresh = { probeRevision++ },choose = { targetEngine,backend -> engine = targetEngine; acceleration = backend; hardwareDialog = false })
             } },confirmButton = { TextButton(onClick = { hardwareDialog = false }) { Text("完成") } })
+        if (acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
+            ParameterChoice("推理策略",SpeechCore.QnnStrategy.entries,strategy,!busy,
+                display = { if (it == SpeechCore.QnnStrategy.STRICT) "严格硬件加速" else "混合推理 · CPU协同" }) { strategy = it }
+            if (acceleration == SpeechCore.Acceleration.QNN_HTP) ParameterChoice("NPU 精度",SpeechCore.HtpPrecision.entries,precision,!busy,
+                display = { when(it) { SpeechCore.HtpPrecision.AUTO -> "自动匹配"; SpeechCore.HtpPrecision.FP16 -> "FP16 浮点"; SpeechCore.HtpPrecision.QUANTIZED -> "保留量化格式" } }) { precision = it }
+            Text(if (strategy == SpeechCore.QnnStrategy.STRICT) "严格模式：不支持的模型算子将导致初始化失败。" else "混合模式：优先选定硬件，允许不支持的算子由 CPU 执行。实际分配仍需诊断。",
+                style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (acceleration == SpeechCore.Acceleration.QNN_HTP) Text("精度设置不会重新量化模型。INT8/INT4 取决于模型本身及运行库支持。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         ParameterChoice("识别语言",SpeechCore.Language.entries,language,!busy,
             display = { when(it) { SpeechCore.Language.AUTO -> "自动识别"; SpeechCore.Language.CHINESE -> "中文"; SpeechCore.Language.ENGLISH -> "英语" } }) { language = it }
         ParameterRow("推理线程",threads,!busy) { threadDialog = true }
@@ -153,10 +164,14 @@ internal fun SpeechPanel() {
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
         PrimaryAction("开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && (threads.toIntOrNull() ?: 0) in 1..64) {
-                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration))
+                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision)))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
-                    val text = job.run { p -> report(p.phase.name + " " + p.processedMs / 1000 + "s" + (p.backend?.let { " · 初始化路径 $it" } ?: "")) }
+                    val text = job.run { p ->
+                        val provider = p.backend?.let { " · 会话 " + backendLabel(it) } ?: ""
+                        val speed = if (p.processedMs > 0 && p.elapsedMs > 0) " · %.2f× 实时".format(java.util.Locale.ROOT,p.processedMs.toDouble()/p.elapsedMs) else ""
+                        report(p.phase.name + " " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed)
+                    }
                     TaskCenter.Output(text, selectedFormat)
                 }
         }
@@ -260,7 +275,7 @@ private fun HardwareAccelerationPanel(
                 EngineOption(title,subtitle,active,enabled && !probing && available) { choose(target,backend) }
             }
         }
-        Text("QNN 检测通过仅代表运行库可用，不代表当前模型一定能在 NPU/GPU 执行。显式 QNN 不静默回退 CPU。",
+        Text("QNN 检测通过仅代表运行库可用。严格模式禁止 CPU 算子回退；混合模式允许 CPU 协同。",
             style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = enabled && !probing,onClick = refresh) { Text("重新检测硬件后端") }
     }

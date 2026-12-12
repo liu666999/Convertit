@@ -7,6 +7,19 @@ object SpeechCore {
     enum class Acceleration { AUTO, QNN_HTP, QNN_GPU, VULKAN, CPU }
     enum class Language { AUTO, CHINESE, ENGLISH }
     enum class Format { TXT, SRT, VTT }
+    enum class QnnStrategy { MIXED, STRICT }
+    enum class HtpPrecision { AUTO, FP16, QUANTIZED }
+    data class QnnOptions(val strategy: QnnStrategy = QnnStrategy.MIXED, val precision: HtpPrecision = HtpPrecision.AUTO) {
+        fun nativeFlags(acceleration: Acceleration): Int {
+            if (acceleration !in listOf(Acceleration.QNN_HTP,Acceleration.QNN_GPU)) return 0
+            val mode = if (strategy == QnnStrategy.STRICT) 1 else 0
+            return mode or if (acceleration == Acceleration.QNN_HTP) when(precision) {
+                HtpPrecision.AUTO -> 0
+                HtpPrecision.FP16 -> 2
+                HtpPrecision.QUANTIZED -> 4
+            } else 0
+        }
+    }
     @JvmStatic private external fun configureQnnNative(path: String): Boolean
     fun configureQnn(path: String): Boolean = try { System.loadLibrary("convertit_audio_core"); configureQnnNative(path) } catch (_: LinkageError) { false }
     @JvmStatic private external fun capabilitiesNative(engine: Int): Int
@@ -27,13 +40,13 @@ object SpeechCore {
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,
-        language: Int, threads: Int, format: Int, preference: Int, callback: Callback
+        language: Int, threads: Int, format: Int, preference: Int, policy: Int, callback: Callback
     ): String
 
     /** Blocking offline recognition; invoke on an IO worker. */
     fun transcribe(input: File, model: File, tokens: File?, engine: Engine,
         language: Language = Language.AUTO, threads: Int = 4,
-        format: Format = Format.TXT, acceleration: Acceleration = Acceleration.AUTO, callback: Callback): String {
+        format: Format = Format.TXT, acceleration: Acceleration = Acceleration.AUTO, qnn: QnnOptions = QnnOptions(), callback: Callback): String {
         require(input.isFile && model.isFile && threads in 1..64)
         require(engine == Engine.WHISPER || tokens?.isFile == true)
         require(engine != Engine.WHISPER_ONNX || File(model.parentFile, "decoder.onnx").isFile)
@@ -42,6 +55,6 @@ object SpeechCore {
         System.loadLibrary("convertit_audio_core")
         return transcribeNative(input.absolutePath, model.absolutePath,
             tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,
-            threads, format.ordinal, acceleration.ordinal, callback)
+            threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), callback)
     }
 }

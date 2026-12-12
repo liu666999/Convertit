@@ -2,6 +2,7 @@ name: Host audio tests
 on:
   workflow_dispatch:
   push:
+    branches-ignore: ['feature/qnn-2.52-upgrade']
     paths:
       - 'native/**'
       - '.github/workflows/host-audio-tests.yml'

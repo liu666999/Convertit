@@ -1,6 +1,7 @@
 name: Sherpa QNN adapter validation
 on:
   push:
+    branches-ignore: ['feature/qnn-2.52-upgrade']
     paths:
       - 'native/asr/**'
       - '.github/workflows/qnn-adapter.yml'

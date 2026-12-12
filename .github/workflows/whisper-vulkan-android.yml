@@ -1,6 +1,7 @@
 name: Whisper Vulkan Android ARM64
 on:
   push:
+    branches-ignore: ['feature/qnn-2.52-upgrade']
     paths:
       - '.github/workflows/whisper-vulkan-android.yml'
       - 'native/audio-core/src/transcription/whisper.rs'

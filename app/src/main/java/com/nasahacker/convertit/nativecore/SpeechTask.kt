@@ -9,14 +9,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class SpeechRequest(val source: Uri, val modelId: String, val engine: SpeechCore.Engine,
     val language: SpeechCore.Language = SpeechCore.Language.AUTO, val threads: Int = 4,
     val format: SpeechCore.Format = SpeechCore.Format.TXT,
-    val acceleration: SpeechCore.Acceleration = SpeechCore.Acceleration.AUTO)
+    val acceleration: SpeechCore.Acceleration = SpeechCore.Acceleration.AUTO,
+    val qnn: SpeechCore.QnnOptions = SpeechCore.QnnOptions())
 
 class SpeechTask(context: Context, private val request: SpeechRequest) {
     private val context = context.applicationContext
     private val cancelled = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
     enum class Phase { IMPORTING, DECODING, RECOGNIZING, COMPLETED, CANCELLED, FAILED }
-    data class Progress(val phase: Phase, val processedMs: Long = 0, val backend: SpeechCore.Acceleration? = null)
+    data class Progress(val phase: Phase, val processedMs: Long = 0, val backend: SpeechCore.Acceleration? = null, val elapsedMs: Long = 0)
     fun cancel() { cancelled.set(true) }
     private fun active() = !cancelled.get()
     private fun checkActive() { if (!active()) throw InterruptedIOException("Recognition cancelled") }
@@ -24,7 +25,8 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
     fun run(report: (Progress) -> Unit): String {
         check(started.compareAndSet(false, true))
         var backend: SpeechCore.Acceleration? = null
-        fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms, backend)) } }
+        val start = android.os.SystemClock.elapsedRealtime()
+        fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms, backend, android.os.SystemClock.elapsedRealtime() - start)) } }
         try {
             checkActive()
             if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
@@ -48,7 +50,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 checkActive()
                 emit(Phase.RECOGNIZING)
                 SpeechCore.transcribe(source, model.model, model.tokens, request.engine,
-                    request.language, request.threads, request.format, request.acceleration, object : SpeechCore.Callback {
+                    request.language, request.threads, request.format, request.acceleration, request.qnn, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
                         override fun onBackend(id: Int) { backend = SpeechCore.Acceleration.values().getOrNull(id); emit(Phase.RECOGNIZING) }
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }

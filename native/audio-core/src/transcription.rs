@@ -243,7 +243,7 @@ impl Recognizer for sherpa::Context{
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
@@ -255,6 +255,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
+        if !(0..=5).contains(&policy) || (policy & 6)==6 || (preference!=1 && (policy&6)!=0) {return Err("Invalid QNN policy".into());}
         if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
         let mut selected=4i32;
@@ -277,7 +278,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             1=>{
                 if matches!(preference,1|2){
                     #[cfg(feature="sherpa-qnn")]
-                    {let c=sherpa::Context::open_qnn(&model,&tokens,language,threads as u32,preference).map_err(|e|format!("{e:?}"))?;selected=preference;Box::new(c)}
+                    {let c=sherpa::Context::open_qnn(&model,&tokens,language,threads as u32,preference,policy).map_err(|e|format!("{e:?}"))?;selected=preference;Box::new(c)}
                     #[cfg(not(feature="sherpa-qnn"))]
                     {return Err("QNN runtime not compiled".into());}
                 }else{Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?)}
@@ -285,7 +286,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             #[cfg(feature="sherpa")]
             2=>{
                 let decoder=std::path::Path::new(&model).with_file_name("decoder.onnx");
-                let c=sherpa::WhisperContext::open(&model,decoder.to_str().ok_or("Invalid decoder path")?,&tokens,language,threads as u32,preference).map_err(|e|format!("{e:?}"))?;
+                let c=sherpa::WhisperContext::open_with_policy(&model,decoder.to_str().ok_or("Invalid decoder path")?,&tokens,language,threads as u32,preference,policy).map_err(|e|format!("{e:?}"))?;
                 if matches!(preference,1|2){selected=preference;}
                 Box::new(c)
             },
