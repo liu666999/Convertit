@@ -32,3 +32,7 @@ Host tests are development verification, not Android ABI support.
 - Auto selects only successfully initialized model-compatible providers; retry CPU on recoverable initialization failure, reporting actual provider. Explicit unavailable choices report errors, never silently mislabel CPU execution.
 - Probe SoC and driver availability, model compatibility, runtime initialization, actual execution, memory, thermal behavior and 16 KiB alignment. Device identity alone is not proof of acceleration.
 - UI must distinguish unavailable/planned providers from tested providers; no FP16 or XNNPACK claim without evidence. Keep optional runtime packaging and ARM64-only ASR policy.
+
+## QNN integration gate
+
+Pinned Sherpa-ONNX v1.12.20 provider.cc does not recognize QNN; unknown providers silently fall back to CPU. Do not pass qnn to the existing C API or advertise it as active. A dedicated Sherpa session-options integration with QNN-enabled ONNX Runtime is required. Validate HTP and GPU separately, including model compatibility, backend library loading, actual graph assignment and redistribution terms. Keep QNN disabled until verified. Vulkan device enumeration alone is also not proof of GPU execution.
