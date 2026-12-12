@@ -206,3 +206,18 @@ def sense(text):
 edit_model("offline-whisper-model.cc",whisper)
 edit_model("offline-sense-voice-model.cc",sense)
 print("Prepared experimental file-context cache and ORT execution profiling")
+
+# QNN builds must not turn a provider exception into an apparently successful
+# empty transcript. Preserve upstream logging but propagate exceptions to the
+# bridge, which returns an explicit native failure.
+import re
+for filename, count in (("offline-recognizer-whisper-impl.h",1),
+                        ("offline-recognizer-sense-voice-impl.h",3)):
+    p = root / "sherpa-onnx/csrc" / filename
+    content = p.read_text()
+    pattern = r"(catch \(const Ort::Exception &ex\) \{\s*SHERPA_ONNX_LOGE\([\s\S]*?\);)\s*return;"
+    content, changed = re.subn(pattern, r"\1\n      throw;",content)
+    if changed != count:
+        raise SystemExit("Unexpected ORT error handlers: " + filename)
+    p.write_text(content)
+print("Prepared explicit ORT inference error propagation")

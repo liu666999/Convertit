@@ -205,7 +205,7 @@ internal fun SpeechPanel() {
         if (advancedRecognition) AlertDialog(onDismissRequest = { advancedRecognition = false },title = { Text("识别高级设置") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ParameterChoice("识别窗口",listOf(5,10,15,20,25,30),chunkSeconds,!busy,display = { "$it 秒" }) { chunkSeconds = it }
-                Text("较短窗口可降低单次输入量并缩短取消等待，但可能影响上下文和准确率。ONNX 引擎字幕仍以窗口为时间范围。",style = MaterialTheme.typography.bodySmall)
+                Text("较短窗口可降低单次输入量及取消等待，但可能影响准确率。SenseVoice 优先使用原生 token 时间戳；缺少有效时间戳时使用窗口范围。当前 Whisper-ONNX 使用窗口时间。",style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("跳过近乎无声的窗口",Modifier.weight(1f)); Switch(skipQuiet,{skipQuiet = it},enabled = !busy)
                 }

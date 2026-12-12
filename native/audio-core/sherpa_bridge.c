@@ -1,7 +1,7 @@
 #include "sherpa-onnx/c-api/c-api.h"
 #include <stdint.h>
 #include <string.h>
-typedef int (*text_sink)(void *,const char *);
+typedef int (*text_sink)(void *,const char *,int32_t,const char *const *,const float *,const float *);
 const void *convertit_sherpa_open_provider(const char *model,const char *tokens,const char *language,int32_t threads,const char *provider){
     SherpaOnnxOfflineRecognizerConfig c={0};
     c.feat_config.sample_rate=16000;
@@ -64,7 +64,7 @@ int convertit_sherpa_run(const void *p,const float *pcm,int32_t n,text_sink sink
 #ifdef __cplusplus
     } catch (...) { SherpaOnnxDestroyOfflineStream(stream); return -4; }
 #endif
-    int rc=result&&result->text?sink(opaque,result->text):-3;
+    int rc=result&&result->text?sink(opaque,result->text,result->count,result->tokens_arr,result->timestamps,result->durations):-3;
     if(result)SherpaOnnxDestroyOfflineRecognizerResult(result);
     SherpaOnnxDestroyOfflineStream(stream);
     return rc;

@@ -239,12 +239,10 @@ pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, l
 #[cfg(feature="sherpa")]
 impl Recognizer for sherpa::Context{
     fn kind(&self)->EngineKind{EngineKind::SherpaOnnx}
-    // SenseVoice text-only output: timestamps describe the chunk, not individual words.
+    // SenseVoice returns native token starts; missing/invalid timing falls back to the window.
     fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,_language:Language,
         _threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
-        let text=self.recognize_text(pcm,keep_going)?;
-        if text.trim().is_empty(){return Ok(Vec::new());}
-        Ok(vec![Segment{start_ms:offset_ms,end_ms:offset_ms.saturating_add(pcm.len() as u64/16),text}])
+        self.recognize_timed(pcm,offset_ms,keep_going)
     }
 }
 
