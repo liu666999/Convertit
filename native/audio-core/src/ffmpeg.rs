@@ -2329,3 +2329,42 @@ mod flac_depth_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod aac_roundtrip_tests {
+    use super::*;
+    #[test]
+    fn aac_and_m4a_rate_modes_roundtrip() {
+        let dir=std::env::temp_dir().join(format!("convertit-aac-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let source=dir.join("source.wav");
+        let rate=48000u32;
+        let mut wav=precision_header(rate,2,WavDepth::F64,u64::from(rate)*16);
+        for i in 0..rate {
+            for hz in [440.0,660.0] {
+                let x=0.4*(2.0*std::f64::consts::PI*hz*i as f64/rate as f64).sin();
+                wav.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        std::fs::write(&source,wav).unwrap();
+        for (format,ext) in [(OutputFormat::Aac,"aac"),(OutputFormat::M4a,"m4a")] {
+            for (name,control) in [("bitrate",RateControl::TargetBitrate(128)),("quality",RateControl::QualityVbr(2))] {
+                let target=dir.join(format!("{name}.{ext}"));
+                let options=LossyOptions{format,sample_rate:rate,channels:2,bitrate_kbps:128,quality:ResampleQuality::Standard};
+                assert!(encode_lossy_mode(source.to_str().unwrap(),&target,options,control,||true).is_ok(),"{ext} {name} encode failed");
+                let info=probe(target.to_str().unwrap()).unwrap();
+                assert_eq!(info.sample_rate,rate);
+                assert_eq!(info.channels,2);
+                let mut frames=0usize;
+                let mut energy=[0.0;2];
+                assert!(decode_f64(target.to_str().unwrap(),rate,2,|pcm|{
+                    for pair in pcm.chunks_exact(2){frames+=1;energy[0]+=pair[0]*pair[0];energy[1]+=pair[1]*pair[1];}
+                    true
+                }).is_ok(),"{ext} {name} decode failed");
+                assert!((46000..=52000).contains(&frames),"{ext} {name} unexpected duration");
+                assert!(energy.iter().all(|e|*e/frames as f64>0.01),"{ext} {name} silent channel");
+            }
+        }
+    }
+}
