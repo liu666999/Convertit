@@ -136,3 +136,54 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_concat
         other=>{let msg=match other{Ok(Err(e))=>e,_=>"Native concatenation panic".into()};let _=env.throw_new("java/lang/IllegalStateException",msg);std::ptr::null_mut()}
     }
 }
+
+#[cfg(all(target_os="android",feature="ffmpeg"))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_convertNative(
+    mut env:jni::JNIEnv,_class:jni::objects::JClass,
+    inputs:jni::objects::JObjectArray,output:jni::objects::JString,
+    rate:jni::sys::jint,channels:jni::sys::jint,depth:jni::sys::jint,gap_ms:jni::sys::jint,
+    format:jni::sys::jint,bitrate:jni::sys::jint,compression:jni::sys::jint,
+    callback:jni::objects::JObject
+)->jni::sys::jstring{
+    use ffmpeg::*;
+    use jni::{objects::JString,objects::JValue};
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let n=env.get_array_length(&inputs).map_err(|e|e.to_string())?;
+        if n!=1||!(8000..=768000).contains(&rate)||!(1..=8).contains(&channels)||!(0..=60000).contains(&gap_ms){return Err("Invalid conversion parameters".into());}
+        let mut paths=Vec::with_capacity(n as usize);
+        for i in 0..n{
+            let obj=env.get_object_array_element(&inputs,i).map_err(|e|e.to_string())?;
+            let value=JString::from(obj);
+            let path:String=env.get_string(&value).map_err(|e|e.to_string())?.into();
+            env.delete_local_ref(value).map_err(|e|e.to_string())?;
+            paths.push(path);
+        }
+        let output:String=env.get_string(&output).map_err(|e|e.to_string())?.into();
+        let depth=match depth{16=>WavDepth::I16,24=>WavDepth::I24,32=>WavDepth::I32,132=>WavDepth::F32,164=>WavDepth::F64,_=>return Err("Invalid WAV depth".into())};
+        let layout=ChannelLayout::standard(channels as u32).ok_or("Invalid channel layout")?;
+        let quality=ResampleQuality::Standard;
+        let dither=Dither::Auto{seed:0x123456789abcdef};
+        if !(1..=1000).contains(&bitrate)||!(0..=8).contains(&compression){return Err("Invalid encoder options".into());}
+        let target=match format{
+            0=>ConversionTarget::Wav(PrecisionWavOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),quality,dither}),
+            1=>ConversionTarget::Flac(FlacOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),compression:compression as u8,quality,dither}),
+            2=>ConversionTarget::Mp3{rate:rate as u32,channels:channels as u32,control:Mp3RateControl::Cbr(bitrate as u32),quality},
+            3..=6=>ConversionTarget::Lossy{options:LossyOptions{format:match format{3=>OutputFormat::Aac,4=>OutputFormat::M4a,5=>OutputFormat::Ogg,_=>OutputFormat::Opus},sample_rate:rate as u32,channels:channels as u32,bitrate_kbps:bitrate as u32,quality},control:RateControl::TargetBitrate(bitrate as u32)},
+            _=>return Err("Invalid output format".into()),
+        };
+        let refs:Vec<&str>=paths.iter().map(String::as_str).collect();
+        let shared=std::cell::RefCell::new(&mut env);
+        let policy=MetadataPolicy{tags:TagPolicy::Clear,covers:CoverPolicy::Clear};
+        let path=ConversionEngine::convert_unique_with_progress(refs[0],std::path::Path::new(&output),target,&policy,
+            ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
+            |p|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(I)V",&[JValue::Int(p.percent.map(i32::from).unwrap_or(-1))]);}
+        ).map_err(|_|"Audio conversion failed or cancelled".to_string())?;
+        path.into_os_string().into_string().map_err(|_|"Invalid output path".into())
+    }));
+    if env.exception_check().unwrap_or(true){return std::ptr::null_mut();}
+    match result{
+        Ok(Ok(path))=>env.new_string(path).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        other=>{let msg=match other{Ok(Err(e))=>e,_=>"Native conversion panic".into()};let _=env.throw_new("java/lang/IllegalStateException",msg);std::ptr::null_mut()}
+    }
+}

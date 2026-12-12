@@ -42,16 +42,16 @@ class ToolsActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Text("ConvertIt", style = MaterialTheme.typography.headlineMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("转换") }
+                TextButton(onClick = { page = 3 }) { Text("转换") }
                 TextButton(onClick = { page = 0 }) { Text("拼接") }
                 TextButton(onClick = { page = 1 }) { Text("语音识别") }
                 TextButton(onClick = { page = 2 }) { Text("任务") }
             }
-            when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); else -> TaskPanel() }
+            when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); 2 -> TaskPanel(); else -> MergePanel(true) }
         }
     }
 
-    @Composable private fun MergePanel() {
+    @Composable private fun MergePanel(converting: Boolean = false) {
         val sources = remember { mutableStateListOf<Uri>() }
         var format by remember { mutableStateOf(AudioCore.MergeFormat.WAV) }
         var expanded by remember { mutableStateOf(false) }
@@ -73,13 +73,15 @@ class ToolsActivity : ComponentActivity() {
             (format in listOf(AudioCore.MergeFormat.WAV, AudioCore.MergeFormat.FLAC) || (channels.toIntOrNull() ?: 0) <= 2)
         var status by remember { mutableStateOf("") }
         val jobs by TaskCenter.jobs.collectAsState()
-        val task = jobs.lastOrNull { it.kind == "拼接" && !it.finished }
+        val kind = if (converting) "转换" else "拼接"
+        val task = jobs.lastOrNull { it.kind == kind && !it.finished }
         var destination by remember { mutableStateOf<Uri?>(null) }
         val scope = rememberCoroutineScope()
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { sources.addAll(it) }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { destination = it }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (converting) TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("旧版转换") }
             Button(onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }, enabled = task == null) { Text("添加音频") }
             LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(sources) { index, uri ->
@@ -115,15 +117,25 @@ class ToolsActivity : ComponentActivity() {
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
             OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
-            Text(task?.status ?: jobs.lastOrNull { it.kind == "拼接" }?.status.orEmpty())
+            Text(task?.status ?: jobs.lastOrNull { it.kind == kind }?.status.orEmpty())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = task == null && sources.size >= 2 && name.isNotBlank() && valid, onClick = {
+                Button(enabled = task == null && sources.size >= (if (converting) 1 else 2) && name.isNotBlank() && valid, onClick = {
+                    if (converting) {
+                        sources.toList().forEachIndexed { index, uri ->
+                            val outputName = if (sources.size == 1) name else "$name-${index+1}"
+                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination))
+                            TaskCenter.submit(kind,outputName,job::cancel) { report ->
+                                TaskCenter.Output(job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }.toString())
+                            }
+                        }
+                    } else {
                     val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, rate.toInt(), channels.toInt(), depth.toInt(), gap.toInt(), bitrate.toInt(), compression.toInt(), destination))
                     TaskCenter.submit("拼接", name, job::cancel) { report ->
                         val uri = job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }
                         TaskCenter.Output(uri.toString())
                     }
-                }) { Text("开始拼接") }
+                    }
+                }) { Text(if (converting) "开始转换" else "开始拼接") }
                 OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
             }
         }

@@ -36,6 +36,21 @@ object AudioCore {
         depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, callback: ConcatenationCallback
     ): String
 
+    @JvmStatic private external fun convertNative(
+        inputs: Array<String>, output: String, rate: Int, channels: Int,
+        depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, callback: ConcatenationCallback
+    ): String
+
+    fun convert(input: java.io.File, output: java.io.File, rate: Int, channels: Int,
+        depth: Int, format: MergeFormat, bitrate: Int, compression: Int, callback: ConcatenationCallback): java.io.File {
+        check(loaded) { "Native audio core unavailable" }
+        require(input.isFile && rate in 8000..768000 && channels in 1..8)
+        require(depth in setOf(16,24,32,132,164) && bitrate in 1..1000 && compression in 0..8)
+        require(format != MergeFormat.FLAC || depth in setOf(16,24,32))
+        require(format in setOf(MergeFormat.WAV,MergeFormat.FLAC) || channels <= 2)
+        return java.io.File(convertNative(arrayOf(input.absolutePath),output.absolutePath,rate,channels,depth,0,format.nativeId,bitrate,compression,callback))
+    }
+
     /** Blocking operation: invoke on a worker thread. Returns the actual unique output path. */
     fun concatenate(
         inputs: List<java.io.File>, output: java.io.File, rate: Int = 48000,
