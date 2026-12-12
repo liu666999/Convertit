@@ -1,0 +1,44 @@
+name: Sherpa Host
+on:
+  push:
+    paths:
+      - 'native/audio-core/**'
+      - '.github/workflows/sherpa-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Sherpa runtime
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.20/sherpa-onnx-v1.12.20-linux-x64-shared-no-tts.tar.bz2
+          mkdir sherpa-prefix
+          tar -xjf sherpa.tar.bz2 -C sherpa-prefix --strip-components=1
+          echo "SHERPA_PREFIX=$RUNNER_TEMP/sherpa-prefix" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sherpa-prefix/lib" >> "$GITHUB_ENV"
+      - name: Bridge tests
+        working-directory: native/audio-core
+        run: cargo test --features sherpa
+      - name: Prepare model and speech fixture
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
+          mkdir sensevoice
+          tar -xjf model.tar.bz2 -C sensevoice --strip-components=1
+          curl --fail --location --retry 3 -o jfk.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/a8d002cfd879315632a579e73f0148d06959de36/samples/jfk.wav
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -nostdin -i jfk.wav -ac 1 -ar 16000 -f s16le jfk.pcm
+          test -f sensevoice/model.int8.onnx
+          test -f sensevoice/tokens.txt
+          echo "SHERPA_TEST_MODEL=$RUNNER_TEMP/sensevoice/model.int8.onnx" >> "$GITHUB_ENV"
+          echo "SHERPA_TEST_TOKENS=$RUNNER_TEMP/sensevoice/tokens.txt" >> "$GITHUB_ENV"
+          echo "SHERPA_TEST_PCM=$RUNNER_TEMP/jfk.pcm" >> "$GITHUB_ENV"
+      - name: Real SenseVoice inference
+        working-directory: native/audio-core
+        run: cargo test --features sherpa real_sensevoice_inference -- --ignored --nocapture

@@ -36,3 +36,25 @@ impl Context{
         Ok(text)
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn rejects_missing_model(){
+        assert!(matches!(Context::open("","",Language::Chinese,2),Err(RecognitionError::InvalidArgument)));
+    }
+    #[test]
+    #[ignore = "requires SenseVoice model and speech fixture"]
+    fn real_sensevoice_inference(){
+        let model=std::env::var("SHERPA_TEST_MODEL").unwrap();
+        let tokens=std::env::var("SHERPA_TEST_TOKENS").unwrap();
+        let bytes=std::fs::read(std::env::var("SHERPA_TEST_PCM").unwrap()).unwrap();
+        assert_eq!(bytes.len()%2,0);
+        let pcm:Vec<f32>=bytes.chunks_exact(2).map(|x|i16::from_le_bytes([x[0],x[1]]) as f32/32768.0).collect();
+        let mut context=Context::open(&model,&tokens,Language::English,2).unwrap();
+        let text=context.recognize_text(&pcm,||true).unwrap();
+        assert!(text.to_lowercase().contains("country"),"unexpected transcript: {text}");
+        assert_eq!(context.recognize_text(&pcm,||false),Err(RecognitionError::Cancelled));
+    }
+}
