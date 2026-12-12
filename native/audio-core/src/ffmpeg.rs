@@ -930,9 +930,13 @@ pub fn probe_lossy_capability(options: LossyOptions) -> Result<(),DecodeError> {
     if ret<0 {Err(DecodeError::Native(ret))} else {Ok(())}
 }
 pub fn encode_lossy(input: &str, output: &std::path::Path, options: LossyOptions,
-    mut keep_going: impl FnMut()->bool) -> Result<(),WavError> {
-    let (format,bitrate)=options.native_params().map_err(WavError::Decode)?;
-    probe_lossy_capability(options).map_err(WavError::Decode)?;
+    keep_going: impl FnMut()->bool) -> Result<(),WavError> {
+    encode_lossy_mode(input,output,options,RateControl::TargetBitrate(options.bitrate_kbps),keep_going)
+}
+pub fn encode_lossy_mode(input: &str, output: &std::path::Path, options: LossyOptions,
+    control: RateControl, mut keep_going: impl FnMut()->bool) -> Result<(),WavError> {
+    let (format,bitrate,mode,quality)=rate_control_params(options,control).map_err(WavError::Decode)?;
+    probe_lossy_mode(options,control).map_err(WavError::Decode)?;
     let layout=ChannelLayout::standard(options.channels).ok_or(WavError::InvalidArgument)?;
     let channels=options.channels as usize;
     let path=CString::new(output.to_str().ok_or(WavError::InvalidArgument)?).map_err(|_|WavError::InvalidArgument)?;
@@ -941,7 +945,7 @@ pub fn encode_lossy(input: &str, output: &std::path::Path, options: LossyOptions
     drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
     let result=(|| {
         let mut ptr=std::ptr::null_mut();
-        let ret=unsafe {convertit_lossy_open_f64(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate)};
+        let ret=unsafe {convertit_lossy_open_mode(&mut ptr,path.as_ptr(),format,options.sample_rate as i32,channels as i32,bitrate,mode,quality)};
         if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
         if ptr.is_null(){return Err(WavError::InvalidArgument);}
         let encoder=FlacEncoder(ptr);
@@ -984,5 +988,39 @@ mod lossy_options_tests {
         assert!(LossyOptions{bitrate_kbps:u32::MAX,..o}.native_params().is_err());
         assert!(LossyOptions{format:OutputFormat::Wav,..o}.native_params().is_err());
         assert!(LossyOptions{channels:0,..o}.native_params().is_err());
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RateControl { TargetBitrate(u32), QualityVbr(u8) }
+extern "C" {
+    fn convertit_lossy_capability_mode(format:i32,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32)->i32;
+    fn convertit_lossy_open_mode(out:*mut *mut c_void,path:*const c_char,format:i32,rate:i32,channels:i32,bitrate:i32,mode:i32,quality:i32)->i32;
+}
+fn rate_control_params(mut options:LossyOptions,control:RateControl)->Result<(i32,i32,i32,i32),DecodeError>{
+    match control {
+        RateControl::TargetBitrate(kbps)=>{options.bitrate_kbps=kbps;let (f,b)=options.native_params()?;Ok((f,b,0,0))}
+        RateControl::QualityVbr(q)=>{
+            if !matches!(options.format,OutputFormat::Aac|OutputFormat::M4a)|| !(1..=5).contains(&q){return Err(DecodeError::InvalidArgument);}
+            options.bitrate_kbps=128;
+            let (f,_)=options.native_params()?;
+            Ok((f,0,1,q as i32))
+        }
+    }
+}
+pub fn probe_lossy_mode(options:LossyOptions,control:RateControl)->Result<(),DecodeError>{
+    let (f,b,m,q)=rate_control_params(options,control)?;
+    let ret=unsafe{convertit_lossy_capability_mode(f,options.sample_rate as i32,options.channels as i32,b,m,q)};
+    if ret<0{Err(DecodeError::Native(ret))}else{Ok(())}
+}
+#[cfg(test)]
+mod rate_control_tests{
+    use super::*;
+    #[test]
+    fn validates_modes(){
+        let o=LossyOptions{format:OutputFormat::Aac,sample_rate:48000,channels:2,bitrate_kbps:128,quality:ResampleQuality::Standard};
+        assert_eq!(rate_control_params(o,RateControl::QualityVbr(3)),Ok((1,0,1,3)));
+        assert!(rate_control_params(o,RateControl::QualityVbr(0)).is_err());
+        assert!(rate_control_params(LossyOptions{format:OutputFormat::Opus,..o},RateControl::QualityVbr(3)).is_err());
     }
 }
