@@ -2292,3 +2292,40 @@ mod wav_roundtrip_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod flac_depth_tests {
+    use super::*;
+    #[test]
+    fn flac_integer_depths_preserve_precision_or_reject() {
+        let dir=std::env::temp_dir().join(format!("convertit-flac-depth-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let layout=ChannelLayout::standard(1).unwrap();
+        for depth in [WavDepth::U8,WavDepth::I16,WavDepth::I24,WavDepth::I32] {
+            let scale=(1u64<<(depth.bits()-1)) as f64;
+            let samples:Vec<f64>=(0..4096u64).map(|i| ((i.wrapping_mul(2654435761) % (2*scale as u64)) as f64-scale)/scale).collect();
+            let source=dir.join(format!("source-{depth:?}.wav"));
+            let target=dir.join(format!("target-{depth:?}.flac"));
+            let mut wav=precision_header(48000,1,WavDepth::F64,(samples.len()*8) as u64);
+            for x in &samples {wav.extend_from_slice(&x.to_le_bytes());}
+            std::fs::write(&source,wav).unwrap();
+            let supported=probe_flac_capability(48000,layout,depth,5).is_ok();
+            let result=encode_precision_flac(source.to_str().unwrap(),&target,FlacOptions{
+                sample_rate:Some(48000),layout:Some(layout),depth:Some(depth),
+                compression:5,quality:ResampleQuality::Standard,dither:Dither::Off
+            },||true);
+            if !supported {
+                assert!(!matches!(depth,WavDepth::I16|WavDepth::I24),"required FLAC depth unavailable");
+                assert!(result.is_err() && !target.exists(),"unsupported depth must not publish");
+                continue;
+            }
+            assert!(result.is_ok(),"{depth:?} encoding failed");
+            let info=probe_source(target.to_str().unwrap()).unwrap();
+            assert_eq!(info.source_bits,Some(u32::from(depth.bits())),"silent bit depth change");
+            let mut actual=Vec::new();
+            assert!(decode_f64(target.to_str().unwrap(),48000,1,|pcm|{actual.extend_from_slice(pcm);true}).is_ok());
+            assert_eq!(actual,samples,"{depth:?} PCM mismatch");
+        }
+    }
+}
