@@ -1568,6 +1568,26 @@ impl ConversionEngine {
     pub fn convert(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
         mut keep_going:impl FnMut()->bool)->Result<(),ConversionError>{
         if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
+        use std::io::Read;
+        let mut file=std::fs::File::open(input).map_err(|e|ConversionError::Audio(WavError::Io(e)))?;
+        let mut header=Vec::new();
+        (&mut file).take(16).read_to_end(&mut header).map_err(|e|ConversionError::Audio(WavError::Io(e)))?;
+        let codec=crate::detect(&header);
+        if matches!(codec,crate::Codec::Silk|crate::Codec::TencentSilk){
+            #[cfg(feature="silk")]
+            {
+                let stage=SilkStage::new(output).map_err(|e|ConversionError::Audio(WavError::Io(e)))?;
+                let wav=stage.0.join("decoded.wav");
+                let source=std::fs::File::open(input).map_err(|e|ConversionError::Audio(WavError::Io(e)))?;
+                let dest=std::fs::OpenOptions::new().write(true).create_new(true).open(&wav).map_err(|e|ConversionError::Audio(WavError::Io(e)))?;
+                crate::silk::decode_wav_cancelable(std::io::BufReader::new(source),std::io::BufWriter::new(dest),&mut keep_going)
+                    .map_err(|e|ConversionError::Audio(if e.kind()==std::io::ErrorKind::Interrupted{WavError::Decode(DecodeError::Interrupted)}else{WavError::Io(e)}))?;
+                let path=wav.to_str().ok_or(ConversionError::Audio(WavError::InvalidArgument))?;
+                return Self::convert(path,output,target,policy,keep_going);
+            }
+            #[cfg(not(feature="silk"))]
+            return Err(ConversionError::Audio(WavError::InvalidArgument));
+        }
         let metadata=policy.resolve(input).map_err(ConversionError::Audio)?;
         let tags=&metadata.tags;
         let covers=&metadata.covers;
@@ -1603,3 +1623,26 @@ mod engine_tests {
             Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)))));
     }
 }
+
+#[cfg(feature="silk")]
+struct SilkStage(std::path::PathBuf);
+#[cfg(feature="silk")]
+impl SilkStage {
+    fn new(output:&std::path::Path)->std::io::Result<Self>{
+        let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        for i in 0..128 {
+            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            let p=parent.join(format!(".convertit-silk-{}-{}-{}",std::process::id(),nonce,i));
+            let mut builder=std::fs::DirBuilder::new();
+            #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+            match builder.create(&p){
+                Ok(())=>return Ok(Self(p)),
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>return Err(e),
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists,"Cannot reserve SILK staging directory"))
+    }
+}
+#[cfg(feature="silk")]
+impl Drop for SilkStage {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
