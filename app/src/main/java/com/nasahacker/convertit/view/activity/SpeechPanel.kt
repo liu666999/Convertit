@@ -136,7 +136,7 @@ internal fun SpeechPanel() {
         else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it }
         if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
         if (modelActions) FeatureSection("模型管理",when(engine) { SpeechCore.Engine.SHERPA -> "SenseVoice · ONNX 模型及词表"; SpeechCore.Engine.WHISPER_ONNX -> "Whisper · 编码器、解码器及词表"; else -> "Whisper · GGML 模型" }) {
-            ModelStoragePanel(engine,modelId,!busy,revision)
+            ModelStoragePanel(engine,modelId,!busy,revision) { revision++ }
             ModelImportPanel(engine,!busy) { revision++ }
             ModelDownloadPanel(engine,modelId,!busy) { revision++ }
             TextButton(onClick = { modelActions = false }) { Text("收起") }

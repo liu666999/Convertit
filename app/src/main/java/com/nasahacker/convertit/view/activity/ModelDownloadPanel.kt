@@ -42,6 +42,7 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
         OutlinedButton(enabled = enabled && !busy && selected.isNotBlank(), onClick = { confirmDelete = true }) { Text("删除模型") }
     }
     if (status.isNotBlank()) Text(status)
+    jobs.lastOrNull { it.kind == "模型下载" && it.finished }?.let { Text(it.title + " · " + it.status,style = MaterialTheme.typography.bodySmall) }
     pending?.let { job -> Row { Text(job.title + " · " + job.status,Modifier.weight(1f)); TextButton(onClick = { TaskCenter.cancel(job.id) }) { Text("取消") } } }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
         title = { Text("删除模型") }, text = { Text("确定删除 $selected？") },
@@ -70,7 +71,28 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     run {
-                        Text(if (whisperOnnx) "Whisper-ONNX：填写同一套模型的三个文件及可信校验值" else if (sherpa) "SenseVoice 多语言模型预设" else "Whisper 多语言模型预设")
+                        Text(if (whisperOnnx) "Whisper-ONNX：一键下载或填写自定义模型的三个文件及可信校验值" else if (sherpa) "SenseVoice 多语言模型预设" else "Whisper 多语言模型预设")
+                        if (whisperOnnx) SpeechModelCatalog.whisperOnnx.forEach { preset ->
+                            Button(enabled = !busy && pending == null,onClick = {
+                                val stop = AtomicBoolean(false)
+                                val app = context.applicationContext
+                                TaskCenter.submit("模型下载",preset.id,{stop.set(true)}) { report ->
+                                    report("读取固定版本元数据")
+                                    val files = SpeechModelCatalog.resolve(preset)
+                                    var last = 0L
+                                    SpeechModels.download(app,preset.id,SpeechCore.Engine.WHISPER_ONNX,files.encoder,files.tokens,{ !stop.get() },files.decoder) { part,n,total ->
+                                        val now = android.os.SystemClock.elapsedRealtime()
+                                        if (now-last >= 250 || n == total) {
+                                            last = now
+                                            report("$part: ${(n.toDouble()/total*100).toInt()}%")
+                                        }
+                                    }
+                                    TaskCenter.Output("模型已安装：" + preset.id)
+                                }
+                                dialog = false
+                                status = "已加入任务队列"
+                            }) { Text("一键下载 " + preset.label) }
+                        }
                         (if (whisperOnnx) emptyList() else if (sherpa) SpeechModelCatalog.sherpa else SpeechModelCatalog.whisper).forEach { preset ->
                             OutlinedButton(enabled = !busy, onClick = {
                                 id = preset.id

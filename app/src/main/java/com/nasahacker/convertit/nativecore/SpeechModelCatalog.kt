@@ -4,6 +4,50 @@ package com.nasahacker.convertit.nativecore
  * SHA-256 checked against upstream file metadata. No implicit download. */
 object SpeechModelCatalog {
     data class Preset(val id: String, val label: String, val source: SpeechModels.RemoteSource, val tokens: SpeechModels.RemoteSource? = null)
+    data class OnnxPreset(val id: String,val label: String,val repository: String,val revision: String,val stem: String)
+    val whisperOnnx = listOf(
+        OnnxPreset("whisper-onnx-tiny-int8","Tiny INT8 · 多语言 · 约 104 MB","csukuangfj/sherpa-onnx-whisper-tiny","65176e2deb88badc814a94058666cadccc29b61c","tiny")
+    )
+    data class OnnxFiles(val encoder: SpeechModels.RemoteSource,val decoder: SpeechModels.RemoteSource,val tokens: SpeechModels.RemoteSource)
+    /** Use the official, immutable HF tree revision. LFS SHA-256 for ONNX, Git blob ID for the ordinary token file. */
+    fun resolve(preset: OnnxPreset): OnnxFiles {
+        val root = "https://huggingface.co"
+        val connection = java.net.URL("$root/api/models/${preset.repository}/tree/${preset.revision}").openConnection() as javax.net.ssl.HttpsURLConnection
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+        try {
+            check(connection.responseCode == 200) { "Model metadata HTTP " + connection.responseCode }
+            val json = connection.inputStream.use { input ->
+                val bytes = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while(true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    check(bytes.size() + n <= 1024*1024) { "Metadata too large" }
+                    bytes.write(buffer,0,n)
+                }
+                org.json.JSONArray(bytes.toString("UTF-8"))
+            }
+            fun file(name: String, lfsRequired: Boolean): SpeechModels.RemoteSource {
+                val entry = (0 until json.length()).map { json.getJSONObject(it) }.firstOrNull { it.optString("path")==name && it.optString("type")=="file" }
+                    ?: error("Missing upstream file: $name")
+                val bytes = entry.getLong("size")
+                val lfs = entry.optJSONObject("lfs")
+                val url = "$root/${preset.repository}/resolve/${preset.revision}/$name"
+                if (lfs != null) {
+                    val hash = lfs.getString("oid")
+                    require(hash.matches(Regex("[a-fA-F0-9]{64}")) && bytes == lfs.getLong("size") && bytes > 0)
+                    return SpeechModels.RemoteSource(url,bytes,hash)
+                }
+                require(!lfsRequired && bytes in 1L..(64L*1024*1024))
+                val git = entry.getString("oid")
+                require(git.matches(Regex("[a-fA-F0-9]{40}")))
+                return SpeechModels.RemoteSource(url,bytes,"",git)
+            }
+            return OnnxFiles(file("${preset.stem}-encoder.int8.onnx",true),file("${preset.stem}-decoder.int8.onnx",true),file("${preset.stem}-tokens.txt",false))
+        } finally { connection.disconnect() }
+    }
     private const val ROOT = "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/"
     private fun preset(id: String, label: String, bytes: Long, sha: String) =
         Preset("whisper-$id", label, SpeechModels.RemoteSource(ROOT + "ggml-$id.bin",bytes,sha))
