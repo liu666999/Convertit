@@ -814,6 +814,7 @@ pub fn encode_precision_flac(input: &str, output: &std::path::Path,
         || options.compression > 8 || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
         return Err(WavError::InvalidArgument);
     }
+    probe_flac_capability(rate,layout,depth,options.compression).map_err(WavError::Decode)?;
     let channels = layout.channels() as usize;
     let path = CString::new(output.to_str().ok_or(WavError::InvalidArgument)?).map_err(|_| WavError::InvalidArgument)?;
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
@@ -873,4 +874,22 @@ mod flac_precision_tests {
         assert_eq!(flac_quantize(1.0/8388608.0,24),256);
         assert_eq!(flac_quantize(1.0,16),0x7fff0000);
     }
+}
+
+extern "C" {
+    fn convertit_flac_capability(rate: i32, mask: u64, bits: i32, compression: i32) -> i32;
+}
+pub fn probe_flac_capability(rate: u32, layout: ChannelLayout, depth: WavDepth,
+    compression: u8) -> Result<(), DecodeError> {
+    if depth.float() || !(8000..=655350).contains(&rate) || compression > 8
+        || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
+        return Err(DecodeError::InvalidArgument);
+    }
+    let ret = unsafe { convertit_flac_capability(rate as i32,u64::from(layout.mask),
+        depth.bits() as i32,compression as i32) };
+    if ret < 0 { Err(DecodeError::Native(ret)) } else { Ok(()) }
+}
+pub fn supported_flac_depths(rate: u32, layout: ChannelLayout, compression: u8) -> Vec<WavDepth> {
+    [WavDepth::U8,WavDepth::I16,WavDepth::I24,WavDepth::I32].into_iter()
+        .filter(|&depth| probe_flac_capability(rate,layout,depth,compression).is_ok()).collect()
 }
