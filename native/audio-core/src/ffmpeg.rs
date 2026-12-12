@@ -1654,7 +1654,7 @@ impl ConversionEngine {
         Self::convert_direct(input,&temp,target,policy,&mut *keep_going)?;
         if !keep_going(){return Err(ConversionError::Audio(WavError::Decode(DecodeError::Interrupted)));}
         if unique{publish_unique_output(&temp,output).map_err(io)}
-        else{std::fs::hard_link(&temp,output).map_err(io)?;Ok(output.to_path_buf())}
+        else{publish_without_replace(&temp,output).map_err(io)?;Ok(output.to_path_buf())}
     }
     fn convert_direct(input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
         mut keep_going:impl FnMut()->bool)->Result<(),ConversionError>{
@@ -2181,8 +2181,29 @@ mod persistent_queue_tests{
     }
 }
 
- /// Publish a completed staging file without replacing an existing destination.
- /// Staging must be on the same filesystem; hard-link creation is atomic.
+ /// Reserve a new output exclusively, then atomically replace our own reservation.
+/// Android invokes this only in app-private workspaces, never on a SAF path.
+/// Avoid hard links, which can be denied by Android SELinux. Staging and target
+/// are on the same filesystem; no second copy of a large audio file is needed.
+#[cfg(any(target_os="android",test))]
+fn publish_reserved(staging:&std::path::Path,destination:&std::path::Path)->std::io::Result<()>{
+    let reservation=std::fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
+    drop(reservation);
+    match std::fs::rename(staging,destination){
+        Ok(())=>Ok(()),
+        Err(e)=>{let _=std::fs::remove_file(destination);Err(e)}
+    }
+}
+
+fn publish_without_replace(staging:&std::path::Path,destination:&std::path::Path)->std::io::Result<()>{
+    #[cfg(target_os="android")]
+    {publish_reserved(staging,destination)}
+    #[cfg(not(target_os="android"))]
+    {std::fs::hard_link(staging,destination)}
+}
+
+/// Publish a completed staging file without replacing an existing destination.
+ /// Staging must be on the same filesystem.
 pub fn publish_unique_output(staging:&std::path::Path,requested:&std::path::Path)->std::io::Result<std::path::PathBuf>{
     use std::io::{Error,ErrorKind};
     let stem=requested.file_stem().ok_or_else(||Error::new(ErrorKind::InvalidInput,"missing filename"))?;
@@ -2194,7 +2215,7 @@ pub fn publish_unique_output(staging:&std::path::Path,requested:&std::path::Path
             if let Some(ext)=requested.extension(){name.push(".");name.push(ext);}
             parent.join(name)
         };
-        match std::fs::hard_link(staging,&candidate){
+        match publish_without_replace(staging,&candidate){
             Ok(())=>return Ok(candidate),
             Err(e) if e.kind()==ErrorKind::AlreadyExists=>continue,
             Err(e)=>return Err(e),
@@ -2205,6 +2226,26 @@ pub fn publish_unique_output(staging:&std::path::Path,requested:&std::path::Path
 #[cfg(test)]
 mod unique_output_tests{
     use super::*;
+    #[test]
+    fn android_reservation_preserves_existing_and_cleans_up_on_failure(){
+        let dir=std::env::temp_dir().join(format!("convertit-reserve-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let stage=dir.join("stage");
+        let existing=dir.join("existing.mp3");
+        let fresh=dir.join("fresh.mp3");
+        std::fs::write(&stage,b"new").unwrap();
+        std::fs::write(&existing,b"old").unwrap();
+        assert_eq!(publish_reserved(&stage,&existing).unwrap_err().kind(),std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&existing).unwrap(),b"old");
+        assert_eq!(std::fs::read(&stage).unwrap(),b"new");
+        publish_reserved(&stage,&fresh).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(),b"new");
+        assert!(!stage.exists());
+        let failed=dir.join("failed.mp3");
+        assert!(publish_reserved(&stage,&failed).is_err());
+        assert!(!failed.exists());
+    }
     #[test]
     fn preserves_existing_output(){
         let dir=std::env::temp_dir().join(format!("convertit-output-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));

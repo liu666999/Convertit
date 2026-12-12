@@ -173,7 +173,17 @@ class ToolsActivity : ComponentActivity() {
             LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(sources) { index, uri ->
                     Row {
-                        Text(uri.lastPathSegment ?: uri.toString(), Modifier.weight(1f), maxLines = 2)
+                        val displayName by produceState(initialValue = "音频 ${index+1}", key1 = uri) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)
+                                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                                }.getOrNull()?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                                    ?: "音频 ${index+1}"
+                            }
+                        }
+                        Text(displayName, Modifier.weight(1f), maxLines = 2)
                         TextButton(onClick = { runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"audio/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }.onFailure { info = "没有可用的音频播放器" } }) { Text("播放") }
                         TextButton(enabled = !inspecting, onClick = {
                             inspecting = true

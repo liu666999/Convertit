@@ -42,7 +42,9 @@ class ConvertTask(context: Context, request: ConvertRequest) {
             '/' !in request.name && '\\' !in request.name && '\u0000' !in request.name)
         val imported = mutableListOf<AudioImport.ImportedAudio>()
         var workspace: File? = null
+        var currentPhase = Phase.IMPORTING
         fun emit(phase: Phase, percent: Int? = null) {
+            currentPhase = phase
             // Observers must not interrupt storage publication or JNI callbacks.
             runCatching { report(Progress(phase, percent)) }
         }
@@ -99,8 +101,18 @@ class ConvertTask(context: Context, request: ConvertRequest) {
             emit(Phase.COMPLETED, 100)
             return uri
         } catch (e: Exception) {
+            val phase = currentPhase
             emit(if (active()) Phase.FAILED else Phase.CANCELLED)
-            throw e
+            if (!active() || e is InterruptedIOException) throw e
+            val action = when (phase) {
+                Phase.IMPORTING -> "导入音频"
+                Phase.CONVERTING -> "音频转换（应用内部临时文件）"
+                Phase.EXPORTING -> "导出音频"
+                else -> "处理音频"
+            }
+            val hint = if (phase == Phase.EXPORTING && (e is SecurityException || e.message.orEmpty().contains("Permission denied",true)))
+                "；请重新选择有写入权限的导出目录" else ""
+            throw java.io.IOException("$action 失败：${e.message ?: e.javaClass.simpleName}$hint",e)
         } finally {
             imported.forEach { runCatching { it.close() } }
             workspace?.deleteRecursively()

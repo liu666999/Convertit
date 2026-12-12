@@ -98,3 +98,6 @@ Host audio, Android CI, Sherpa host, Whisper host, ARM64 ASR and native FFmpeg w
 
 ## QNN baseline and isolated upgrade
 Commit de48b2d: all 8 workflows passed; unified QNN APK artifact 16610728866 (run 48960625344). This is build validation, not device inference verification. New branch feature/qnn-2.52-upgrade uses the reference ORT 1.29.0 / QNN 2.52.0 pair and independent DSP/cache versions. Original integration branch unchanged. Preserve Whisper and SenseVoice and all existing audio functionality. Upgrade build and on-device tests pending.
+
+## Device conversion permission fix (QNN 2.52 branch)
+On-device MP3 conversion reported native EACCES (13). Source inspection identified hard-link based output publication as a likely Android SELinux incompatibility; exact failing syscall has not been observed. Replace Android hard links with exclusive reservation and same-filesystem rename in private staging, retaining no-overwrite behavior and cleanup. Add host regression test for reservation and failure cleanup, distinguish import/native/export error phases, show SAF display names. Build and phone retest pending. No broader storage permissions requested.
