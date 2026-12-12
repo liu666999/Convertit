@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: liu666999/silk-v3-decoder
-          ref: 507be6bca8ce1fb977a061481f1d79e8c610e309
+          ref: 80756b1abeaa5e7db8c88db7a929ebc20f8143ca
           path: third-party/silk-sdk
       - run: echo "SILK_SDK_DIR=$GITHUB_WORKSPACE/third-party/silk-sdk/silk" >> "$GITHUB_ENV"
       - run: rustup default stable
@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: liu666999/silk-v3-decoder
-          ref: 507be6bca8ce1fb977a061481f1d79e8c610e309
+          ref: 80756b1abeaa5e7db8c88db7a929ebc20f8143ca
           path: third-party/silk-sdk
       - run: echo "SILK_SDK_DIR=$GITHUB_WORKSPACE/third-party/silk-sdk/silk" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v5
