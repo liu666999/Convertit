@@ -32,14 +32,18 @@ jobs:
           mkdir -p sources
           curl -fL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o sources/ffmpeg.tar.xz
           curl -fL --retry 3 https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz -o sources/lame.tar.gz
+          curl -fL --retry 3 https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz -o sources/ogg.tar.gz
+          curl -fL --retry 3 https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz -o sources/vorbis.tar.gz
+          curl -fL --retry 3 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz -o sources/opus.tar.gz
+          for component in ogg vorbis opus; do tar -xf "sources/$component.tar.gz" -C sources; done
           sha256sum sources/*.tar.* | tee sources/download-sha256.txt
           tar -xf sources/ffmpeg.tar.xz -C sources
           tar -xf sources/lame.tar.gz -C sources
       - name: Build static libraries
-        run: bash native/ffmpeg/build-android.sh ${{ matrix.abi }} sources/ffmpeg-7.1.6 sources/lame-3.100 "out/${{ matrix.abi }}"
+        run: bash native/ffmpeg/build-android.sh ${{ matrix.abi }} sources/ffmpeg-7.1.6 sources/lame-3.100 "out/${{ matrix.abi }}" sources/libogg-1.3.5 sources/libvorbis-1.3.7 sources/opus-1.5.2
       - name: Verify outputs
         run: |
-          for lib in avcodec avformat avutil swresample mp3lame; do
+          for lib in avcodec avformat avutil swresample mp3lame ogg vorbis vorbisenc opus; do
             test -s "out/${{ matrix.abi }}/lib/lib$lib.a"
           done
       - name: Link unified Rust audio core
