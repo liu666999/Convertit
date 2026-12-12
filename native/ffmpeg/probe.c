@@ -3,15 +3,16 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
 
-int convertit_probe_extended(const char *path, int32_t *sample_rate,
-                          int32_t *channels, int64_t *duration_us, int32_t *bits, int32_t *kind) {
-    if (!path || !sample_rate || !channels || !duration_us || !bits || !kind)
+int convertit_probe_layout(const char *path, int32_t *sample_rate,
+                          int32_t *channels, int64_t *duration_us, int32_t *bits, int32_t *kind, uint64_t *mask) {
+    if (!path || !sample_rate || !channels || !duration_us || !bits || !kind || !mask)
         return AVERROR(EINVAL);
     *sample_rate = 0;
     *channels = 0;
     *duration_us = -1;
     *bits = 0;
     *kind = 0;
+    *mask = 0;
     AVFormatContext *ctx = NULL;
     int ret = avformat_open_input(&ctx, path, NULL, NULL);
     if (ret < 0) return ret;
@@ -23,6 +24,7 @@ int convertit_probe_extended(const char *path, int32_t *sample_rate,
     *sample_rate = stream->codecpar->sample_rate;
     *channels = stream->codecpar->ch_layout.nb_channels;
     AVCodecParameters *p = stream->codecpar;
+    if (p->ch_layout.order == AV_CHANNEL_ORDER_NATIVE) *mask = p->ch_layout.u.mask;
     switch (p->codec_id) {
         case AV_CODEC_ID_PCM_U8: case AV_CODEC_ID_PCM_S8: *bits = 8; *kind = 1; break;
         case AV_CODEC_ID_PCM_S16LE: case AV_CODEC_ID_PCM_S16BE: *bits = 16; *kind = 1; break;
@@ -45,8 +47,16 @@ done:
     return ret;
 }
 
+int convertit_probe_extended(const char *, int32_t *, int32_t *, int64_t *, int32_t *, int32_t *);
+
 int convertit_probe_audio(const char *path, int32_t *sample_rate,
                           int32_t *channels, int64_t *duration_us) {
     int32_t bits, kind;
     return convertit_probe_extended(path, sample_rate, channels, duration_us, &bits, &kind);
+}
+
+int convertit_probe_extended(const char *path, int32_t *sample_rate,
+    int32_t *channels, int64_t *duration_us, int32_t *bits, int32_t *kind) {
+    uint64_t mask;
+    return convertit_probe_layout(path, sample_rate, channels, duration_us, bits, kind, &mask);
 }
