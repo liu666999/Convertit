@@ -1905,3 +1905,61 @@ impl BatchQueue {
         out.sort_by_key(|v|v.0);out
     }
 }
+
+#[derive(Debug,Clone,Copy,Default)]
+pub struct BatchSummary {
+    pub total:usize,
+    pub preparing:usize,
+    pub processing:usize,
+    pub completed:usize,
+    pub failed:usize,
+    pub cancelled:usize,
+    pub percent:Option<f64>,
+}
+impl BatchSummary {
+    pub fn from_snapshots(snapshots:&[(u64,ConversionProgress)])->Self{
+        let mut summary=Self{total:snapshots.len(),..Self::default()};
+        let mut sum=0u128;
+        let mut known=true;
+        for (_,p) in snapshots{
+            match p.phase{
+                ProgressPhase::Preparing=>{summary.preparing+=1;},
+                ProgressPhase::Processing|ProgressPhase::Finalizing=>{
+                    summary.processing+=1;
+                    match p.percent{Some(n)=>sum+=u128::from(n.min(99)),None=>known=false}
+                },
+                ProgressPhase::Completed=>{summary.completed+=1;sum+=100;},
+                ProgressPhase::Failed=>{summary.failed+=1;sum+=100;},
+                ProgressPhase::Cancelled=>{summary.cancelled+=1;sum+=100;},
+            }
+        }
+        if known&&summary.total>0{summary.percent=Some(sum as f64/summary.total as f64);}
+        summary
+    }
+    pub fn finished(&self)->usize{self.completed+self.failed+self.cancelled}
+    pub fn success_rate(&self)->Option<f64>{
+        let n=self.finished();
+        if n==0{None}else{Some(self.completed as f64*100.0/n as f64)}
+    }
+}
+impl BatchQueue{
+    pub fn summary(&self)->BatchSummary{BatchSummary::from_snapshots(&self.snapshots())}
+    pub fn pending_count(&self)->usize{self.pending.lock().unwrap_or_else(|e|e.into_inner()).len()}
+}
+#[cfg(test)]
+mod batch_summary_tests{
+    use super::*;
+    fn p(phase:ProgressPhase,percent:Option<u8>)->ConversionProgress{
+        ConversionProgress{phase,percent,processed_us:0,total_us:None,speed:None,remaining_us:None}
+    }
+    #[test]
+    fn terminal_failures_count_as_processed(){
+        let s=BatchSummary::from_snapshots(&[(1,p(ProgressPhase::Completed,Some(100))),(2,p(ProgressPhase::Failed,None)),(3,p(ProgressPhase::Cancelled,None))]);
+        assert_eq!(s.percent,Some(100.0));assert_eq!(s.finished(),3);assert_eq!(s.completed,1);
+    }
+    #[test]
+    fn unknown_active_progress_is_indeterminate(){
+        let s=BatchSummary::from_snapshots(&[(1,p(ProgressPhase::Processing,None))]);
+        assert_eq!(s.percent,None);
+    }
+}
