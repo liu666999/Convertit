@@ -10,6 +10,9 @@ android {
 
     defaultConfig {
         applicationId = "com.nasahacker.convertit"
+        if (providers.gradleProperty("convertitUnifiedArm64").orNull == "true") {
+            ndk { abiFilters.add("arm64-v8a") }
+        }
         minSdk = 21
         targetSdk = 34
         versionCode = 3

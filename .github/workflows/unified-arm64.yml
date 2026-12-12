@@ -1,0 +1,97 @@
+name: Unified ARM64 application
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: liu666999/silk-v3-decoder
+          ref: 80756b1abeaa5e7db8c88db7a929ebc20f8143ca
+          path: third-party/silk-sdk
+      - name: Install NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;29.0.14206865'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Download versioned sources
+        run: |
+          mkdir -p sources
+          curl -fL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o sources/ffmpeg.tar.xz
+          curl -fL --retry 3 https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz -o sources/lame.tar.gz
+          curl -fL --retry 3 https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz -o sources/ogg.tar.gz
+          curl -fL --retry 3 https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz -o sources/vorbis.tar.gz
+          curl -fL --retry 3 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz -o sources/opus.tar.gz
+          for component in ogg vorbis opus; do tar -xf "sources/$component.tar.gz" -C sources; done
+          curl -fL --retry 3 https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz -o sources/amr.tar.gz
+          tar -xf sources/amr.tar.gz -C sources
+          sha256sum sources/*.tar.* | tee sources/download-sha256.txt
+          tar -xf sources/ffmpeg.tar.xz -C sources
+          tar -xf sources/lame.tar.gz -C sources
+      - name: Build static libraries
+        run: bash native/ffmpeg/build-android.sh arm64-v8a sources/ffmpeg-7.1.6 sources/lame-3.100 "out/arm64-v8a" sources/libogg-1.3.5 sources/libvorbis-1.3.7 sources/opus-1.5.2 sources/opencore-amr-0.1.6
+      - name: Verify outputs
+        run: |
+          for lib in avcodec avformat avutil swresample mp3lame ogg vorbis vorbisenc opus opencore-amrnb opencore-amrwb; do
+            test -s "out/arm64-v8a/lib/lib$lib.a"
+          done
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build Whisper for Android
+        run: |
+          git clone https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
+          git -C "$RUNNER_TEMP/whisper" checkout --detach a8d002cfd879315632a579e73f0148d06959de36
+          cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/whisper-build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/whisper-prefix" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_VULKAN=OFF
+          cmake --build "$RUNNER_TEMP/whisper-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/whisper-build"
+          echo "WHISPER_PREFIX=$RUNNER_TEMP/whisper-prefix" >> "$GITHUB_ENV"
+      - name: Prepare Sherpa Android runtime
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.20/sherpa-onnx-v1.12.20-android.tar.bz2
+          mkdir sherpa-unpack sherpa-prefix
+          tar -xjf sherpa.tar.bz2 -C sherpa-unpack
+          find sherpa-unpack -name '*.so' -o -name c-api.h
+          header=$(find sherpa-unpack -path '*/sherpa-onnx/c-api/c-api.h' -print -quit)
+          if [ -n "$header" ]; then
+            cp -a "${header%/sherpa-onnx/c-api/c-api.h}" sherpa-prefix/include
+          else
+            mkdir -p sherpa-prefix/include/sherpa-onnx/c-api
+            curl --fail --location -o sherpa-prefix/include/sherpa-onnx/c-api/c-api.h https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f/sherpa-onnx/c-api/c-api.h
+          fi
+          lib=$(find sherpa-unpack -path '*/arm64-v8a/libsherpa-onnx-c-api.so' -print -quit)
+          test -n "$lib"
+          cp -a "$(dirname "$lib")" sherpa-prefix/lib
+          echo "SHERPA_PREFIX=$RUNNER_TEMP/sherpa-prefix" >> "$GITHUB_ENV"
+      - name: Link all audio and speech features
+        run: |
+          export SILK_SDK_DIR="$GITHUB_WORKSPACE/third-party/silk-sdk/silk"
+          export FFMPEG_PREFIX="$GITHUB_WORKSPACE/out/arm64-v8a"
+          cd native/audio-core
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a --platform 21 -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" build --release --features silk,ffmpeg,whisper,sherpa
+      - name: Stage runtime dependencies
+        run: |
+          dest=app/src/main/jniLibs/arm64-v8a
+          cp -L "$SHERPA_PREFIX"/lib/*.so "$dest/"
+          cp -L "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dest/"
+          python3 native/asr/verify-package.py "$dest"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -PconvertitUnifiedArm64=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convertit-unified-arm64-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
