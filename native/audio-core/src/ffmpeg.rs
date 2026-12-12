@@ -810,7 +810,7 @@ pub fn encode_precision_flac(input: &str, output: &std::path::Path,
     let rate = options.sample_rate.unwrap_or(source.audio.sample_rate);
     let layout = options.layout.or_else(|| ChannelLayout::preserve(&source)).ok_or(WavError::InvalidArgument)?;
     let depth = options.depth.or(source.depth).ok_or(WavError::InvalidArgument)?;
-    if !matches!(depth,WavDepth::I16|WavDepth::I24) || !(8000..=655350).contains(&rate)
+    if !matches!(depth,WavDepth::U8|WavDepth::I16|WavDepth::I24|WavDepth::I32) || !(8000..=655350).contains(&rate)
         || options.compression > 8 || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
         return Err(WavError::InvalidArgument);
     }
@@ -873,6 +873,8 @@ mod flac_precision_tests {
         assert_eq!(flac_quantize(1.0,24),0x7fffff00);
         assert_eq!(flac_quantize(1.0/8388608.0,24),256);
         assert_eq!(flac_quantize(1.0,16),0x7fff0000);
+        assert_eq!(flac_quantize(1.0,32),i32::MAX);
+        assert_eq!(flac_quantize(-1.0,8),i32::MIN);
     }
 }
 
