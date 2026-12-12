@@ -2438,3 +2438,37 @@ mod amr_decoder_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod metadata_roundtrip_tests {
+    use super::*;
+    #[test]
+    fn unicode_tags_survive_mp3_and_flac() {
+        let dir=std::env::temp_dir().join(format!("convertit-tags-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let source=dir.join("source.wav");
+        let rate=44100u32;
+        let mut wav=precision_header(rate,1,WavDepth::I16,u64::from(rate)*2);
+        for i in 0..rate {
+            let x=(10000.0*(2.0*std::f64::consts::PI*440.0*i as f64/rate as f64).sin()) as i16;
+            wav.extend_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(&source,wav).unwrap();
+        let tags:Vec<MetadataTag>=[("title","测试歌曲"),("artist","测试艺术家"),("album","测试专辑"),("date","2026"),("track","3")]
+            .into_iter().map(|(key,value)|MetadataTag{key:key.into(),value:value.into(),scope:MetadataScope::Container}).collect();
+        let mp3=dir.join("tagged.mp3");
+        let flac=dir.join("tagged.flac");
+        assert!(encode_mp3_tagged(source.to_str().unwrap(),&mp3,rate,1,Mp3RateControl::Cbr(128),ResampleQuality::Standard,&tags,&[],||true).is_ok());
+        assert!(encode_flac_tagged(mp3.to_str().unwrap(),&flac,FlacOptions{
+            sample_rate:Some(rate),layout:ChannelLayout::standard(1),depth:Some(WavDepth::I16),
+            compression:5,quality:ResampleQuality::Standard,dither:Dither::Off
+        },&read_metadata(mp3.to_str().unwrap()).unwrap(),||true).is_ok());
+        for path in [&mp3,&flac] {
+            let actual=read_metadata(path.to_str().unwrap()).unwrap();
+            for tag in &tags {
+                assert!(actual.iter().any(|x|x.key.eq_ignore_ascii_case(&tag.key)&&x.value==tag.value),"missing {} in {:?}",tag.key,path);
+            }
+        }
+    }
+}
