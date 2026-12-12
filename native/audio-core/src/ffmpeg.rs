@@ -2654,3 +2654,69 @@ mod concatenate_wav_tests {
         assert!(!bad.exists());
     }
 }
+
+/// Stream multiple clips directly into one FLAC encoder. Output settings must be explicit.
+pub fn concatenate_flac(inputs:&[&str],output:&std::path::Path,options:FlacOptions,tags:&[MetadataTag],covers:&[CoverArt],gap_frames:u64,
+    mut keep_going:impl FnMut()->bool)->Result<u64,WavError>{
+    let pictures=native_covers(covers)?;
+    let native_tags=NativeTags::new(tags)?;
+    if inputs.len()<2 {return Err(WavError::InvalidArgument);}
+    if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+    let rate=options.sample_rate.ok_or(WavError::InvalidArgument)?;
+    let layout=options.layout.ok_or(WavError::InvalidArgument)?;
+    let depth=options.depth.ok_or(WavError::InvalidArgument)?;
+    if !matches!(depth,WavDepth::U8|WavDepth::I16|WavDepth::I24|WavDepth::I32) || !(8000..=655350).contains(&rate)
+        || options.compression > 8 || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
+        return Err(WavError::InvalidArgument);
+    }
+    probe_flac_capability(rate,layout,depth,options.compression).map_err(WavError::Decode)?;
+    let channels = layout.channels() as usize;
+    let path = CString::new(output.to_str().ok_or(WavError::InvalidArgument)?).map_err(|_| WavError::InvalidArgument)?;
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    check_space(parent,65536)?;
+    // Reserve the destination exclusively before passing its path to the muxer.
+    drop(std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?);
+    let result = (|| {
+        let mut ptr = std::ptr::null_mut();
+        let status = unsafe { convertit_flac_open_with_covers(&mut ptr,path.as_ptr(),rate as i32,channels as i32,
+            depth.bits() as i32,u64::from(layout.mask),options.compression as i32,native_tags.keys.as_ptr(),native_tags.values.as_ptr(),native_tags.keys.len() as i32,pictures.as_ptr(),pictures.len() as i32) };
+        if status < 0 { return Err(WavError::Decode(DecodeError::Native(status))); }
+        if ptr.is_null() { return Err(WavError::InvalidArgument); }
+        let encoder = FlacEncoder(ptr);
+        let dither = match options.dither {
+            Dither::Auto {seed} => Dither::Tpdf {seed},
+            other => other,
+        };
+        let mut noise = match dither { Dither::Tpdf{seed} => Some(Noise(seed.max(1))), _ => None };
+        let mut pcm = Vec::with_capacity(4096*channels);
+        let mut error = None;
+        let mut samples_since_check = 0usize;
+        let decoded = concatenate_pcm(inputs,rate,layout,options.quality,gap_frames,|samples| {
+            for chunk in samples.chunks(4096*channels) {
+                if chunk.len()%channels != 0 { error=Some(WavError::InvalidArgument); return false; }
+                if samples_since_check == 0 || samples_since_check >= 262144 {
+                    if let Err(e)=check_space(parent,65536) {error=Some(e);return false;}
+                    samples_since_check=0;
+                }
+                samples_since_check+=chunk.len();
+                pcm.clear();
+                pcm.extend(chunk.iter().map(|&x| {
+                    let x = if let Some(n)=noise.as_mut() {x+n.tpdf(depth.bits())} else {x};
+                    flac_quantize(x,depth.bits())
+                }));
+                let ret=unsafe {convertit_flac_write(encoder.0,pcm.as_ptr(),(pcm.len()/channels) as i32)};
+                if ret<0 {error=Some(WavError::Decode(DecodeError::Native(ret)));return false;}
+            }
+            true
+        }, &mut keep_going);
+        if let Some(e)=error {return Err(e);}
+        let frames=decoded.map_err(WavError::Decode)?;
+        if frames==0 {return Err(WavError::InvalidArgument);}
+        if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+        let ret=unsafe {convertit_encoder_finish(encoder.0)};
+        if ret<0 {return Err(WavError::Decode(DecodeError::Native(ret)));}
+        Ok(frames)
+    })();
+    if result.is_err() {let _=std::fs::remove_file(output);}
+    result
+}
