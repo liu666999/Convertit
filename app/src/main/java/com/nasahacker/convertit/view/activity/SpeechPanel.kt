@@ -65,6 +65,9 @@ internal fun SpeechPanel() {
     var exporting by remember { mutableStateOf(false) }
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
     val busy = task != null || exporting
+    var hardwareDialog by rememberSaveable { mutableStateOf(false) }
+    var modelActions by rememberSaveable { mutableStateOf(false) }
+    var threadDialog by rememberSaveable { mutableStateOf(false) }
     val selectedName by produceState(initialValue = "",key1 = source) {
         val uri = source
         value = if (uri == null) "" else withContext(Dispatchers.IO) {
@@ -109,51 +112,57 @@ internal fun SpeechPanel() {
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FeatureSection("离线语音识别","音频转文字 · 全程本地推理") {
-            Text(if (source == null) "尚未选择音频" else selectedName.ifBlank { "已选择音频" },
-                style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }) { Text(if (source == null) "选择音频" else "更换音频") }
+        Text("离线语音识别",style = MaterialTheme.typography.headlineSmall)
+        AudioPickerTile(if (source == null) "选择音频文件" else selectedName.ifBlank { "已选择音频" },
+            if (source == null) "本地音频 · 离线识别" else "点击更换音频",!busy,speech = true) {
+            picker.launch(arrayOf("audio/*","application/octet-stream"))
         }
-        FeatureSection("识别引擎","不同引擎支持不同的推理后端") {
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                EngineOption("Whisper","多语言识别 · CPU / Vulkan",engine == SpeechCore.Engine.WHISPER,!busy) {
-                    engine = SpeechCore.Engine.WHISPER; acceleration = SpeechCore.Acceleration.AUTO
-                }
-                EngineOption("SenseVoice","Sherpa-ONNX · CPU / 高通 QNN",engine == SpeechCore.Engine.SHERPA,!busy) {
-                    engine = SpeechCore.Engine.SHERPA; acceleration = SpeechCore.Acceleration.AUTO
-                }
+        Text("识别引擎",style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            EngineTile("Whisper.cpp","多语言识别",engine == SpeechCore.Engine.WHISPER,!busy,Modifier.weight(1f)) {
+                engine = SpeechCore.Engine.WHISPER; acceleration = SpeechCore.Acceleration.AUTO
+            }
+            EngineTile("Sherpa-ONNX","SenseVoice",engine == SpeechCore.Engine.SHERPA,!busy,Modifier.weight(1f)) {
+                engine = SpeechCore.Engine.SHERPA; acceleration = SpeechCore.Acceleration.AUTO
             }
         }
-        HardwareAccelerationPanel(engine,acceleration,capabilities,probing,probeStatus,!busy,
-            refresh = { probeRevision++ },choose = { targetEngine,backend ->
-                engine = targetEngine; acceleration = backend
-            })
-        FeatureSection("模型管理",if (engine == SpeechCore.Engine.SHERPA) "SenseVoice · ONNX 模型及词表" else "Whisper · GGML 模型") {
-            if (models.isEmpty()) Text("尚未安装此引擎的模型。可下载或导入本地模型。",color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else Choice("当前模型", models, modelId, !busy) { modelId = it }
-            ModelImportPanel(engine, !busy) { revision++ }
-            ModelDownloadPanel(engine, modelId, !busy) { revision++ }
+        if (models.isEmpty()) ParameterRow("离线模型","尚未安装 · 管理模型",!busy) { modelActions = true }
+        else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it }
+        if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
+        if (modelActions) FeatureSection("模型管理",if (engine == SpeechCore.Engine.SHERPA) "SenseVoice · ONNX 模型及词表" else "Whisper · GGML 模型") {
+            ModelImportPanel(engine,!busy) { revision++ }
+            ModelDownloadPanel(engine,modelId,!busy) { revision++ }
+            TextButton(onClick = { modelActions = false }) { Text("收起") }
         }
-        FeatureSection("识别参数","语言、字幕格式及 CPU 线程") {
-            Choice("语言", SpeechCore.Language.values().toList(), language, !busy) { language = it }
-            Choice("输出格式", SpeechCore.Format.values().toList(), format, !busy) { format = it }
-            OutlinedTextField(threads, { threads = it.filter(Char::isDigit).take(2) }, modifier = Modifier.fillMaxWidth(), label = { Text("推理线程（1–64）") }, enabled = !busy, singleLine = true)
-        }
-        FeatureSection("识别任务",if (task != null) "正在处理音频" else "准备好后即可开始识别") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(modifier = Modifier.weight(1f), enabled = !busy && !probing && acceleration in backends && source != null && modelId in models && (threads.toIntOrNull() ?: 0) in 1..64, onClick = {
+        ParameterRow("推理后端",if (probing) "检测中…" else backendLabel(acceleration),!busy) { hardwareDialog = true }
+        if (hardwareDialog) AlertDialog(onDismissRequest = { hardwareDialog = false },title = { Text("硬件与推理加速") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                HardwareAccelerationPanel(engine,acceleration,capabilities,probing,probeStatus,!busy,
+                    refresh = { probeRevision++ },choose = { targetEngine,backend -> engine = targetEngine; acceleration = backend; hardwareDialog = false })
+            } },confirmButton = { TextButton(onClick = { hardwareDialog = false }) { Text("完成") } })
+        ParameterChoice("识别语言",SpeechCore.Language.entries,language,!busy,
+            display = { when(it) { SpeechCore.Language.AUTO -> "自动识别"; SpeechCore.Language.CHINESE -> "中文"; SpeechCore.Language.ENGLISH -> "英语" } }) { language = it }
+        ParameterRow("推理线程",threads,!busy) { threadDialog = true }
+        if (threadDialog) AlertDialog(onDismissRequest = { threadDialog = false },title = { Text("推理线程") },
+            text = { Column {
+                Slider(value = (threads.toIntOrNull() ?: 4).coerceIn(1,64).toFloat(),onValueChange = { threads = it.toInt().toString() },valueRange = 1f..64f,steps = 62)
+                OutlinedTextField(threads,{ threads = it.filter(Char::isDigit).take(2) },label = { Text("线程数（1–64）") },singleLine = true)
+            } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
+        ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
+        PrimaryAction("开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && (threads.toIntOrNull() ?: 0) in 1..64) {
                 val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
                     val text = job.run { p -> report(p.phase.name + " " + p.processedMs / 1000 + "s" + (p.backend?.let { " · 初始化路径 $it" } ?: "")) }
                     TaskCenter.Output(text, selectedFormat)
                 }
-            }) { Text("开始识别") }
-            OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
         }
-        if (task != null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Text(task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() })
+        if (task != null) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            OutlinedButton(onClick = { TaskCenter.cancel(task.id) },modifier = Modifier.fillMaxWidth()) { Text("取消识别") }
         }
+        val visibleStatus = task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() }
+        if (visibleStatus.isNotBlank()) Text(visibleStatus)
         FeatureSection("识别结果","编辑、保存并导出文本或字幕") {
         if (transcripts.isNotEmpty()) Choice("历史结果", transcripts.map { it.id }, latest?.id.orEmpty(), !busy) { selectedId = it }
         OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)
@@ -215,7 +224,8 @@ private fun HardwareAccelerationPanel(
     val manufacturer = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else Build.MANUFACTURER
     val qualcomm = manufacturer.contains("qualcomm",true) || chip.startsWith("SM",true) || Build.HARDWARE.contains("qcom",true)
     val hardware = if (qualcomm) "高通平台" else manufacturer
-    FeatureSection("硬件与推理加速","${Build.MODEL} · $chip · $hardware") {
+    Column(Modifier.fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("${Build.MODEL} · $chip · $hardware",style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.primary)
         Text(if (probing) "正在检测原生运行库…" else "当前引擎：${if (engine == SpeechCore.Engine.SHERPA) "SenseVoice" else "Whisper"}",
             color = MaterialTheme.colorScheme.primary,style = MaterialTheme.typography.labelLarge)
         if (probing) LinearProgressIndicator(Modifier.fillMaxWidth())

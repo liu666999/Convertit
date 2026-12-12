@@ -168,16 +168,12 @@ class ToolsActivity : ComponentActivity() {
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { uri -> runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; if (sources.size < 1000 && uri !in sources) sources.add(uri) } }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }; destination = uri }
         Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()),verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FeatureSection(if (converting) "音频转换" else "音频拼接",if (converting) "本地批量处理 · 高精度输出" else "按照列表顺序合并音频") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("已选择 ${sources.size} 个音频",Modifier.weight(1f),style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { picker.launch(arrayOf("audio/*","application/octet-stream")) }, enabled = task == null) { Text("添加") }
-            }
-            if (sources.isEmpty()) Text("请选择需要处理的音频文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (converting) "音频转换" else "音频拼接",style = MaterialTheme.typography.headlineSmall)
+            AudioPickerTile("添加音频","支持多文件导入",task == null) { picker.launch(arrayOf("audio/*","application/octet-stream")) }
+            if (sources.isNotEmpty()) Text("已选择 ${sources.size} 个音频",style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (sources.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 320.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(sources,key = { _, uri -> uri.toString() }) { index, uri ->
-                    Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
                         val displayName by produceState(initialValue = "音频 ${index+1}", key1 = uri) {
                             value = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -188,10 +184,12 @@ class ToolsActivity : ComponentActivity() {
                                     ?: "音频 ${index+1}"
                             }
                         }
-                        Text("${index+1}. $displayName", style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                        TextButton(onClick = { runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"audio/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }.onFailure { info = "没有可用的音频播放器" } }) { Text("播放") }
-                        TextButton(enabled = !inspecting, onClick = {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.List,null,tint = MaterialTheme.colorScheme.onSurfaceVariant,modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(displayName,Modifier.weight(1f),style = MaterialTheme.typography.bodyLarge,maxLines = 2)
+                        IconButton(onClick = { runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"audio/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }.onFailure { info = "没有可用的音频播放器" } }) { Icon(Icons.Default.PlayArrow,"播放") }
+                        IconButton(enabled = !inspecting, onClick = {
                             inspecting = true
                             scope.launch {
                                 try { info = withContext(Dispatchers.IO) {
@@ -200,32 +198,24 @@ class ToolsActivity : ComponentActivity() {
                                 catch (_: LinkageError) { info = "原生库不可用" }
                                 finally { inspecting = false }
                             }
-                        }) { Text("属性") }
-                        TextButton(enabled = task == null && index > 0, onClick = {
+                        }) { Icon(Icons.Default.Info,"音频属性") }
+                        IconButton(enabled = task == null && index > 0, onClick = {
                             val item = sources.removeAt(index); sources.add(index - 1, item)
-                        }) { Text("上移") }
-                        TextButton(enabled = task == null, onClick = { sources.removeAt(index) }) { Text("删除") }
+                        }) { Icon(Icons.Default.KeyboardArrowUp,"上移") }
+                        IconButton(enabled = task == null, onClick = { sources.removeAt(index) }) { Icon(Icons.Default.Delete,"删除") }
                         }
-                    }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
-            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (info != null) AlertDialog(onDismissRequest = { info = null },title = { Text("音频属性") },
                 text = { Text(info.orEmpty(),Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) },
                 confirmButton = { TextButton(onClick = { info = null }) { Text("关闭") } })
-            FeatureSection("输出配置","设置音频格式、质量与保存位置") {
-            OutlinedTextField(name, { name = it.take(120) }, modifier = Modifier.fillMaxWidth(),label = { Text("输出文件名") }, enabled = task == null,singleLine = true)
-            Box(Modifier.fillMaxWidth()) {
-                OutlinedButton(modifier = Modifier.fillMaxWidth(),onClick = { expanded = true }, enabled = task == null) { Text("输出格式 · " + format.name) }
-                DropdownMenu(expanded, { expanded = false }) {
-                    AudioCore.MergeFormat.values().forEach { f ->
-                        DropdownMenuItem(text = { Text(f.name) }, onClick = { format = f; expanded = false })
-                    }
-                }
-            }
-            Text("${if (rate == "0") "原始采样率" else "$rate Hz"} · ${if (channels == "0") "原始声道" else "$channels 声道"} · ${if (format in listOf(AudioCore.MergeFormat.WAV,AudioCore.MergeFormat.FLAC)) "位深 $depth" else "$bitrate kbps"}",style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(modifier = Modifier.fillMaxWidth(),onClick = { advanced = true }, enabled = task == null) { Text("高级参数与元数据") }
+            Text("输出文件名",style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(name,{ name = it.take(120) },modifier = Modifier.fillMaxWidth(),enabled = task == null,singleLine = true,shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            ParameterChoice("输出格式",AudioCore.MergeFormat.entries,format,task == null) { format = it }
+            ParameterRow("高级参数","${if (rate == "0") "原始采样率" else "$rate Hz"} · ${if (channels == "0") "原始声道" else "$channels 声道"}\n${if (format in listOf(AudioCore.MergeFormat.WAV,AudioCore.MergeFormat.FLAC)) "位深 $depth" else "$bitrate kbps"}",task == null) { advanced = true }
             if (advanced) AlertDialog(onDismissRequest = { advanced = false },
                 title = { Text("输出参数") },
                 text = {
@@ -269,16 +259,14 @@ class ToolsActivity : ComponentActivity() {
                         }
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
-            OutlinedButton(modifier = Modifier.fillMaxWidth(),onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录" else "更改导出目录") }
+            OutlinedButton(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录" else "更改导出目录") }
             Text(destination?.lastPathSegment?.substringAfterLast(':') ?: "默认保存至 Music/ConvertIt",style = MaterialTheme.typography.bodySmall)
             if (destination != null && Build.VERSION.SDK_INT >= 29) TextButton(enabled = task == null,onClick = { destination = null }) { Text("恢复默认目录") }
             if (Build.VERSION.SDK_INT < 29 && destination == null) Text("当前系统需要先选择导出目录")
-            }
-            FeatureSection("执行任务") {
             if (task != null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(task?.status ?: jobs.lastOrNull { it.kind == kind }?.status.orEmpty())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(modifier = Modifier.weight(1f),enabled = task == null && sources.size >= (if (converting) 1 else 2) && name.isNotBlank() && valid && (Build.VERSION.SDK_INT >= 29 || destination != null), onClick = {
+            val visibleStatus = task?.status ?: jobs.lastOrNull { it.kind == kind }?.status.orEmpty()
+            if (visibleStatus.isNotBlank()) Text(visibleStatus)
+            PrimaryAction(if (converting) "开始转换" else "开始拼接",task == null && sources.size >= (if (converting) 1 else 2) && name.isNotBlank() && valid && (Build.VERSION.SDK_INT >= 29 || destination != null)) {
                     if (converting) {
                         sources.toList().forEachIndexed { index, uri ->
                             val outputName = if (sources.size == 1) name else "$name-${index+1}"
@@ -294,10 +282,8 @@ class ToolsActivity : ComponentActivity() {
                         TaskCenter.Output(uri.toString())
                     }
                     }
-                }) { Text(if (converting) "开始转换" else "开始拼接") }
-                OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
             }
-            }
+            if (task != null) OutlinedButton(modifier = Modifier.fillMaxWidth(),onClick = { TaskCenter.cancel(task.id) }) { Text("取消") }
             if (converting) TextButton(onClick = { startActivity(Intent(this@ToolsActivity, AboutActivity::class.java)) }) { Text("关于 / 开源信息") }
         }
     }

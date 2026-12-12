@@ -15,8 +15,8 @@ android {
         }
         minSdk = if (providers.gradleProperty("convertitVulkan").orNull == "true" || providers.gradleProperty("convertitQnn").orNull == "true") 24 else 21
         targetSdk = 34
-        versionCode = 6
-        versionName = if (providers.gradleProperty("convertitQnn").orNull == "true") "1.0.5-qnn252-experimental" else "1.0.5-beta"
+        versionCode = 7
+        versionName = if (providers.gradleProperty("convertitQnn").orNull == "true") "1.0.6-qnn252-experimental" else "1.0.6-beta"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
