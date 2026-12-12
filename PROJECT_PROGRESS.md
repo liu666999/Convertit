@@ -63,3 +63,26 @@ Status labels: implemented = source committed, not necessarily tested; verified 
 - APK build remains manual by agreement. Legacy MobileFFmpeg dependency replacement in application layer remains incomplete.
 - Next gate: allow current CI to finish, inspect logs and fix failures; require Ogg/Opus encoding, add actual SILK/AMR fixtures and metadata tests, expose unified engine through JNI, migrate existing app callers, then Compose/M3 Expressive and APK/device validation.
 - Outstanding: enforce dependency checksum verification, ELF 16 KB alignment checks, licensing review, original feature parity and real-device tests. No release readiness claim.
+
+## Updated verification checkpoint (2026-12-12)
+- Host full suite: 43/43 passed with OpenCORE AMR and corrected SILK NSQ array bounds (48935543656). Four SILK stringop-overread diagnostics eliminated. FFmpeg API migration verified in host and three-ABI builds (48935309427, 48935309522); remaining upstream PCM deprecation retained.
+- Corrected SILK SDK pinned at 80756b1abeaa5e7db8c88db7a929ebc20f8143ca. Android validation of this pin and bit-exact before/after comparison remain pending.
+- APK build remains manual until licensing and native integration gates are satisfied.
+
+## New feature roadmap: audio concatenation and speech-to-text
+### Audio concatenation (planned)
+- [ ] Ordered multi-file import, reorder/remove, preview, optional silence between clips.
+- [ ] Decode each input by content; normalize to user-selected sample rate and channel layout; stream PCM to a single output encoder. No byte concatenation of compressed containers.
+- [ ] Reuse Float64 processing and existing output format controls; quantize/dither once at final output. Preserve RF64 support, cancellation, staged output and storage checks.
+- [ ] Test mixed codecs/rates/channels, exact frame counts, clip order, cancellation, malformed input and output cleanup.
+- [ ] JNI and Compose tool screen, localized labels and export.
+### Offline speech-to-text (planned)
+- [ ] Evaluate whisper.cpp as initial local backend; verify Android ABI support, license, model redistribution terms and 16 KB alignment before adoption.
+- [ ] Optional model download/import with checksums, explicit storage and memory requirements; no audio upload or mandatory network at inference.
+- [ ] Reuse audio decoder/resampler for 16 kHz mono PCM; bounded chunk processing, timestamped segments, progress and cancellation.
+- [ ] Chinese/English and automatic language selection; editable transcript, TXT/SRT/VTT export. No promise of speaker diarization or perfect accuracy.
+- [ ] Test synthetic/consented speech fixtures, silence, long recordings, multilingual input, model errors and device performance; arm64 first, other ABIs subject to verification.
+- [ ] Keep ASR optional and isolated from existing conversion builds. Do not bundle model weights in baseline APK.
+
+### Delivery order
+Finish current regression/licensing gates; implement streaming concatenation core and tests; expose through JNI/UI; prototype optional ASR backend and model management; verify device behavior before release. Both new features are planned, not implemented.
