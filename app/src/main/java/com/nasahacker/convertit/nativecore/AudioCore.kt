@@ -40,22 +40,23 @@ object AudioCore {
     enum class Mp3Mode { CBR, VBR, ABR }
     data class ConvertOptions(val quality: Resampling = Resampling.STANDARD,
         val mp3Mode: Mp3Mode = Mp3Mode.CBR, val vbr: Int = 2,
-        val metadata: Boolean = false, val covers: Boolean = false)
+        val metadata: Boolean = false, val covers: Boolean = false, val aacQuality: Int = 0)
 
     @JvmStatic private external fun convertNative(
         inputs: Array<String>, output: String, rate: Int, channels: Int,
-        depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, quality: Int, mp3Mode: Int, vbr: Int, metadata: Boolean, covers: Boolean, callback: ConcatenationCallback
+        depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, quality: Int, mp3Mode: Int, vbr: Int, metadata: Boolean, covers: Boolean, aacQuality: Int, callback: ConcatenationCallback
     ): String
 
     fun convert(input: java.io.File, output: java.io.File, rate: Int, channels: Int,
         depth: Int, format: MergeFormat, bitrate: Int, compression: Int, options: ConvertOptions = ConvertOptions(), callback: ConcatenationCallback): java.io.File {
-        require(options.vbr in 0..9)
+        require(options.vbr in 0..9 && options.aacQuality in 0..5)
+        require(options.aacQuality == 0 || format in setOf(MergeFormat.AAC, MergeFormat.M4A))
         check(loaded) { "Native audio core unavailable" }
         require(input.isFile && rate in 8000..768000 && channels in 1..8)
         require(depth in setOf(16,24,32,132,164) && bitrate in 1..1000 && compression in 0..8)
         require(format != MergeFormat.FLAC || depth in setOf(16,24,32))
         require(format in setOf(MergeFormat.WAV,MergeFormat.FLAC) || channels <= 2)
-        return java.io.File(convertNative(arrayOf(input.absolutePath),output.absolutePath,rate,channels,depth,0,format.nativeId,bitrate,compression,options.quality.ordinal,options.mp3Mode.ordinal,options.vbr,options.metadata,options.covers,callback))
+        return java.io.File(convertNative(arrayOf(input.absolutePath),output.absolutePath,rate,channels,depth,0,format.nativeId,bitrate,compression,options.quality.ordinal,options.mp3Mode.ordinal,options.vbr,options.metadata,options.covers,options.aacQuality,callback))
     }
 
     /** Blocking operation: invoke on a worker thread. Returns the actual unique output path. */

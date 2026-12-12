@@ -65,6 +65,7 @@ class ToolsActivity : ComponentActivity() {
         var quality by remember { mutableStateOf(AudioCore.Resampling.STANDARD) }
         var mp3Mode by remember { mutableStateOf(AudioCore.Mp3Mode.CBR) }
         var vbr by remember { mutableStateOf("2") }
+        var aacQuality by remember { mutableStateOf(0) }
         var metadata by remember { mutableStateOf(false) }
         var covers by remember { mutableStateOf(false) }
         var advanced by remember { mutableStateOf(false) }
@@ -132,6 +133,12 @@ class ToolsActivity : ComponentActivity() {
                                 if (mp3Mode == AudioCore.Mp3Mode.VBR)
                                     OutlinedTextField(vbr, { vbr = it }, label = { Text("VBR 质量 0–9（0最高）") })
                             }
+                            if (format in listOf(AudioCore.MergeFormat.AAC, AudioCore.MergeFormat.M4A)) {
+                                Text("AAC 码率模式")
+                                Row { RadioButton(aacQuality == 0, { aacQuality = 0 }); Text("目标码率") }
+                                Row { RadioButton(aacQuality != 0, { aacQuality = 3 }); Text("VBR 质量 $aacQuality") }
+                                if (aacQuality != 0) Slider(aacQuality.toFloat(), { aacQuality = it.toInt().coerceIn(1,5) }, valueRange = 1f..5f, steps = 3)
+                            }
                             Row { Checkbox(metadata, { metadata = it }); Text("保留元数据") }
                             Row { Checkbox(covers, { covers = it }); Text("保留封面") }
                             Text("部分输出格式不支持所有标签或封面，编码器会校验。")
@@ -145,7 +152,7 @@ class ToolsActivity : ComponentActivity() {
                     if (converting) {
                         sources.toList().forEachIndexed { index, uri ->
                             val outputName = if (sources.size == 1) name else "$name-${index+1}"
-                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination,AudioCore.ConvertOptions(quality,mp3Mode,vbr.toIntOrNull() ?: 2,metadata,covers)))
+                            val job = ConvertTask(applicationContext, ConvertRequest(uri,outputName,format,rate.toInt(),channels.toInt(),depth.toInt(),0,bitrate.toInt(),compression.toInt(),destination,AudioCore.ConvertOptions(quality,mp3Mode,vbr.toIntOrNull() ?: 2,metadata,covers,if (format in listOf(AudioCore.MergeFormat.AAC,AudioCore.MergeFormat.M4A)) aacQuality else 0)))
                             TaskCenter.submit(kind,outputName,job::cancel) { report ->
                                 TaskCenter.Output(job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }.toString())
                             }
