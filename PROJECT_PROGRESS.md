@@ -92,3 +92,6 @@ Source implementation, not a release certification. Latest code integrates conve
 
 ## Unified verification gate
 The unified workflow now runs once on changes to its own definition on the integration branch, or manually. Kotlin/Compose compilation and JVM tests run in parallel with the native ARM64 APK build. Push-triggered verification uses Vulkan; manual dispatch may disable it. Native dependency caching and final APK ELF/ZIP checks are enabled. No successful build or device test is implied by this configuration.
+
+## Verification checkpoint: de89e25
+Host audio, Android CI, Sherpa host, Whisper host, ARM64 ASR and native FFmpeg workflows passed. Unified native linking and staging verification passed; Android compile/JVM tests passed separately. APK assembly failed because Maven Central returned HTTP 429 for Gradle/Kotlin dependencies, not a diagnosed source error. Split unified verification into native artifact and APK jobs so a failed packaging job can be retried independently; save verified native dependency caches immediately; retry transient network errors only. Final APK and device tests remain pending.

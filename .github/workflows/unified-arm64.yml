@@ -26,22 +26,7 @@ concurrency:
 env:
   ENABLE_VULKAN: ${{ github.event_name == 'push' || inputs.vulkan }}
 jobs:
-  android-compile:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Install Android SDK
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Compile Compose and run JVM tests
-        run: bash gradlew --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest -PconvertitUnifiedArm64=true -PconvertitVulkan="$ENABLE_VULKAN"
-  build:
+  native:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -51,11 +36,18 @@ jobs:
           repository: liu666999/silk-v3-decoder
           ref: 80756b1abeaa5e7db8c88db7a929ebc20f8143ca
           path: third-party/silk-sdk
-      - name: Install SDK and NDK
+      - name: Install NDK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;29.0.14206865'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Cache native FFmpeg prefix
+        id: ffmpeg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/arm64-v8a
+          key: ffmpeg-arm64-ndk29-7.1.6-lame3.100-ogg1.3.5-vorbis1.3.7-opus1.5.2-amr0.1.6-${{ hashFiles('native/ffmpeg/build-android.sh') }}
       - name: Download versioned sources
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p sources
           curl -fL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o sources/ffmpeg.tar.xz
@@ -69,12 +61,6 @@ jobs:
           sha256sum sources/*.tar.* | tee sources/download-sha256.txt
           tar -xf sources/ffmpeg.tar.xz -C sources
           tar -xf sources/lame.tar.gz -C sources
-      - name: Cache native FFmpeg prefix
-        id: ffmpeg-cache
-        uses: actions/cache@v4
-        with:
-          path: out/arm64-v8a
-          key: ffmpeg-arm64-ndk29-${{ hashFiles('native/ffmpeg/build-android.sh', '.github/workflows/unified-arm64.yml') }}
       - name: Build static libraries
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: bash native/ffmpeg/build-android.sh arm64-v8a sources/ffmpeg-7.1.6 sources/lame-3.100 "out/arm64-v8a" sources/libogg-1.3.5 sources/libvorbis-1.3.7 sources/opus-1.5.2 sources/opencore-amr-0.1.6
@@ -83,6 +69,12 @@ jobs:
           for lib in avcodec avformat avutil swresample mp3lame ogg vorbis vorbisenc opus opencore-amrnb opencore-amrwb; do
             test -s "out/arm64-v8a/lib/lib$lib.a"
           done
+      - name: Save verified FFmpeg prefix
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/arm64-v8a
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -91,13 +83,20 @@ jobs:
           workspaces: native/audio-core
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Restore Whisper prefix
+        id: whisper-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/whisper-prefix
+          key: whisper-arm64-ndk29-a8d002cfd879315632a579e73f0148d06959de36-headers1.4.313-vulkan-${{ env.ENABLE_VULKAN }}-v1
       - name: Prepare Vulkan tools
-        if: env.ENABLE_VULKAN == 'true'
+        if: env.ENABLE_VULKAN == 'true' && steps.whisper-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y glslc libvulkan-dev
           git clone --depth 1 --branch v1.4.313 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
       - name: Build Whisper for Android
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
         run: |
           git clone https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
           git -C "$RUNNER_TEMP/whisper" checkout --detach a8d002cfd879315632a579e73f0148d06959de36
@@ -110,7 +109,17 @@ jobs:
           cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/whisper-build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$api -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/whisper-prefix" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_VULKAN=OFF "${extra[@]}"
           cmake --build "$RUNNER_TEMP/whisper-build" --parallel 2
           cmake --install "$RUNNER_TEMP/whisper-build"
+      - name: Verify Whisper prefix
+        run: |
+          test -s "$RUNNER_TEMP/whisper-prefix/lib/libwhisper.a"
+          if [ "$ENABLE_VULKAN" = true ]; then test -s "$RUNNER_TEMP/whisper-prefix/lib/libggml-vulkan.a"; fi
           echo "WHISPER_PREFIX=$RUNNER_TEMP/whisper-prefix" >> "$GITHUB_ENV"
+      - name: Save Whisper prefix
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/whisper-prefix
+          key: ${{ steps.whisper-cache.outputs.cache-primary-key }}
       - name: Prepare Sherpa Android runtime
         run: |
           cd "$RUNNER_TEMP"
@@ -144,15 +153,45 @@ jobs:
           cp -L "$SHERPA_PREFIX"/lib/*.so "$dest/"
           cp -L "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dest/"
           python3 native/asr/verify-package.py "$dest"
+      - name: Upload verified native libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: convertit-native-arm64
+          path: app/src/main/jniLibs/arm64-v8a/*.so
+          if-no-files-found: error
+  apk:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: convertit-native-arm64
+          path: app/src/main/jniLibs/arm64-v8a
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
+        with:
+          cache-read-only: false
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Compile, test and assemble debug APK
+        shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug -PconvertitUnifiedArm64=true -PconvertitVulkan="$ENABLE_VULKAN"
+          for attempt in 1 2 3; do
+            set +e
+            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PconvertitUnifiedArm64=true -PconvertitVulkan="$ENABLE_VULKAN" 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -eq 0 ]; then break; fi
+            if [ "$attempt" -eq 3 ] || ! grep -Eq 'status code 429|Too Many Requests|Read timed out|Connection reset|status code 503' "$RUNNER_TEMP/gradle-build.log"; then exit "$status"; fi
+            sleep "$((attempt*45))"
+          done
       - name: Verify packaged APK
         run: |
           apk=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
