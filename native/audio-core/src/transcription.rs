@@ -193,3 +193,5 @@ pub extern "system" fn Java_com_convertit_asr_NativeSmoke_transcribe(
 }
 
 pub mod models;
+
+pub mod acceleration;

@@ -24,3 +24,11 @@ ABI support remains unchanged. Require 16 KiB ELF LOAD alignment for all
 packaged ASR dependencies, including ONNX Runtime and C++ runtime; APK ZIP
 alignment and real-device loading remain separate release gates.
 Host tests are development verification, not Android ABI support.
+
+## Hardware acceleration (ARM64)
+- Preferences: Auto, Qualcomm QNN HTP, Qualcomm QNN GPU, Vulkan, CPU. Current bridges remain CPU-only.
+- Sherpa: investigate QNN-enabled ONNX Runtime build and Sherpa provider integration; validate HTP/GPU separately with actual SenseVoice model, supported operators, precision and SDK redistribution terms. Do not assume stock runtime supports QNN.
+- Whisper: investigate GGML Vulkan Android build and runtime device probing; QNN is not interchangeable with GGML. No OpenCL claim until verified.
+- Auto selects only successfully initialized model-compatible providers; retry CPU on recoverable initialization failure, reporting actual provider. Explicit unavailable choices report errors, never silently mislabel CPU execution.
+- Probe SoC and driver availability, model compatibility, runtime initialization, actual execution, memory, thermal behavior and 16 KiB alignment. Device identity alone is not proof of acceleration.
+- UI must distinguish unavailable/planned providers from tested providers; no FP16 or XNNPACK claim without evidence. Keep optional runtime packaging and ARM64-only ASR policy.
