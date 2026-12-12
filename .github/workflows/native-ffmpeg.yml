@@ -1,0 +1,43 @@
+name: Native FFmpeg
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feature/silk-rust-integration']
+    paths: ['native/ffmpeg/**', '.github/workflows/native-ffmpeg.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;29.0.14206865'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Download versioned sources
+        run: |
+          mkdir -p sources
+          curl -fL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o sources/ffmpeg.tar.xz
+          curl -fL --retry 3 https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz -o sources/lame.tar.gz
+          sha256sum sources/*.tar.* | tee sources/download-sha256.txt
+          tar -xf sources/ffmpeg.tar.xz -C sources
+          tar -xf sources/lame.tar.gz -C sources
+      - name: Build static libraries
+        run: bash native/ffmpeg/build-android.sh ${{ matrix.abi }} sources/ffmpeg-7.1.6 sources/lame-3.100 "out/${{ matrix.abi }}"
+      - name: Verify outputs
+        run: |
+          for lib in avcodec avformat avutil swresample mp3lame; do
+            test -s "out/${{ matrix.abi }}/lib/lib$lib.a"
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ffmpeg-${{ matrix.abi }}
+          path: |
+            out/
+            sources/download-sha256.txt
+          if-no-files-found: error
