@@ -84,3 +84,5 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_decode
         Err(_) => { let _ = std::fs::remove_file(output); -4 }
     }
 }
+
+pub mod transcription;
