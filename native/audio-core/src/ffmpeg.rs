@@ -474,7 +474,12 @@ pub fn encode_layout_wav(input: &str, output: &std::path::Path, rate: u32,
 }
 pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
     layout: ChannelLayout, depth: WavDepth, dither: Dither, quality: ResampleQuality,
-    mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    encode_quality_wav_tagged(input,output,rate,layout,depth,dither,quality,&[],&[],keep_going)
+}
+pub fn encode_quality_wav_tagged(input:&str,output:&std::path::Path,rate:u32,layout:ChannelLayout,depth:WavDepth,dither:Dither,quality:ResampleQuality,tags:&[MetadataTag],covers:&[CoverArt],
+    mut keep_going:impl FnMut()->bool)->Result<(),WavError>{
+    let metadata=wav_metadata_chunks(tags,covers)?;
     use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
     let channels = layout.channels();
     if ChannelLayout::from_mask(u64::from(layout.mask)).is_none() { return Err(WavError::InvalidArgument); }
@@ -484,7 +489,7 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
     let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let estimate = source.audio.duration_us.and_then(|us| estimate_layout_duration(us, rate, layout, depth));
-    check_space(parent, estimate.unwrap_or(128))?;
+    check_space(parent, estimate.unwrap_or(128).checked_add(metadata.len() as u64).ok_or(WavError::TooLarge)?)?;
     let dither = match dither {
         Dither::Auto { seed } if !depth.float() => {
             resolve_dither(&source, rate, layout, depth, seed)
@@ -509,7 +514,7 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
                     let x = if let Some(n) = noise.as_mut() { x + n.tpdf(depth.bits()) } else { x };
                     depth.append(x, &mut bytes);
                 }
-                let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX-128) else {
+                let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX-128-metadata.len() as u64) else {
                     error = Some(WavError::TooLarge); return false;
                 };
                 if size >= next_check {
@@ -525,8 +530,11 @@ pub fn encode_quality_wav(input: &str, output: &std::path::Path, rate: u32,
         decoded.map_err(WavError::Decode)?;
         if size == 0 { return Err(WavError::InvalidArgument); }
         if size & 1 != 0 { w.write_all(&[0]).map_err(WavError::Io)?; }
+        if !keep_going(){return Err(WavError::Decode(DecodeError::Interrupted));}
+        check_space(parent,metadata.len() as u64)?;
+        w.write_all(&metadata).map_err(WavError::Io)?;
         w.seek(SeekFrom::Start(0)).map_err(WavError::Io)?;
-        w.write_all(&precision_layout_header(rate, layout, depth, size)).map_err(WavError::Io)?;
+        w.write_all(&wav_header_with_metadata(rate,layout,depth,size,metadata.len() as u64)?).map_err(WavError::Io)?;
         w.flush().map_err(WavError::Io)
     })();
     if result.is_err() { let _ = std::fs::remove_file(output); }
@@ -1443,4 +1451,51 @@ pub fn encode_aac_preserving_metadata(input:&str,output:&std::path::Path,options
     let tags=read_metadata(input).map_err(WavError::Decode)?;
     let covers=read_covers(input).map_err(WavError::Decode)?;
     encode_aac_with_metadata(input,output,options,control,&tags,&covers,keep_going)
+}
+
+fn wav_chunk(out:&mut Vec<u8>,id:&[u8;4],data:&[u8])->Result<(),WavError>{
+    let n=u32::try_from(data.len()).map_err(|_|WavError::TooLarge)?;
+    out.extend_from_slice(id);out.extend_from_slice(&n.to_le_bytes());out.extend_from_slice(data);
+    if n&1!=0{out.push(0);}Ok(())
+}
+fn wav_metadata_chunks(tags:&[MetadataTag],covers:&[CoverArt])->Result<Vec<u8>,WavError>{
+    let id3=id3v24::build(tags,covers).map_err(|_|WavError::InvalidArgument)?;
+    let mut info=b"INFO".to_vec();
+    for t in tags{
+        let id=match t.key.to_ascii_lowercase().as_str(){
+            "title"=>b"INAM","artist"=>b"IART","album"=>b"IPRD","comment"=>b"ICMT",
+            "genre"=>b"IGNR","date"=>b"ICRD","copyright"=>b"ICOP","track"=>b"ITRK",_=>continue
+        };
+        let mut v=t.value.as_bytes().to_vec();v.push(0);wav_chunk(&mut info,id,&v)?;
+    }
+    let mut out=Vec::new();
+    if info.len()>4{wav_chunk(&mut out,b"LIST",&info)?;}
+    if !id3.is_empty(){wav_chunk(&mut out,b"id3 ",&id3)?;}
+    Ok(out)
+}
+fn wav_header_with_metadata(rate:u32,layout:ChannelLayout,depth:WavDepth,size:u64,extra:u64)->Result<Vec<u8>,WavError>{
+    let mut h=precision_layout_header(rate,layout,depth,size);
+    let riff=(h.len() as u64-8).checked_add(size).and_then(|n|n.checked_add(size&1)).and_then(|n|n.checked_add(extra)).ok_or(WavError::TooLarge)?;
+    if riff>u32::MAX as u64{
+        h[..4].copy_from_slice(b"RF64");h[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        h[12..16].copy_from_slice(b"ds64");h[20..28].copy_from_slice(&riff.to_le_bytes());
+        h[28..36].copy_from_slice(&size.to_le_bytes());
+        let frames=size/(u64::from(layout.channels())*u64::from(depth.bits()/8));
+        h[36..44].copy_from_slice(&frames.to_le_bytes());
+        let end=h.len();h[end-4..].copy_from_slice(&u32::MAX.to_le_bytes());
+    }else{h[4..8].copy_from_slice(&(riff as u32).to_le_bytes());}
+    Ok(h)
+}
+#[cfg(test)]
+mod wav_metadata_tests{
+    use super::*;
+    #[test]
+    fn padding_and_rf64_threshold(){
+        let mut b=Vec::new();wav_chunk(&mut b,b"id3 ",&[1,2,3]).unwrap();assert_eq!(b.len(),12);
+        let l=ChannelLayout::standard(2).unwrap();
+        let h=wav_header_with_metadata(48000,l,WavDepth::I16,100,12).unwrap();
+        assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize,h.len()-8+112);
+        let h=wav_header_with_metadata(48000,l,WavDepth::I16,0xfffffff0-80,128).unwrap();
+        assert_eq!(&h[..4],b"RF64");
+    }
 }
