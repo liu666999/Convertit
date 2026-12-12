@@ -37,3 +37,29 @@ jobs:
       - name: Real CPU inference
         working-directory: native/audio-core
         run: cargo test --features whisper real_model_transcribes_fixture -- --ignored --nocapture
+      - name: Install Sherpa for combined backend verification
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.20/sherpa-onnx-v1.12.20-linux-x64-shared-no-tts.tar.bz2
+          mkdir sherpa-prefix
+          tar -xjf sherpa.tar.bz2 -C sherpa-prefix --strip-components=1
+          echo "SHERPA_PREFIX=$RUNNER_TEMP/sherpa-prefix" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sherpa-prefix/lib" >> "$GITHUB_ENV"
+      - name: Combined backend link and unit tests
+        working-directory: native/audio-core
+        run: cargo test --features whisper,sherpa
+      - name: Whisper inference with both backends linked
+        working-directory: native/audio-core
+        run: cargo test --features whisper,sherpa real_model_transcribes_fixture -- --ignored --nocapture
+      - name: Prepare SenseVoice model
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o sensevoice.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
+          mkdir sensevoice
+          tar -xjf sensevoice.tar.bz2 -C sensevoice --strip-components=1
+          echo "SHERPA_TEST_MODEL=$RUNNER_TEMP/sensevoice/model.int8.onnx" >> "$GITHUB_ENV"
+          echo "SHERPA_TEST_TOKENS=$RUNNER_TEMP/sensevoice/tokens.txt" >> "$GITHUB_ENV"
+          echo "SHERPA_TEST_PCM=$WHISPER_TEST_PCM" >> "$GITHUB_ENV"
+      - name: SenseVoice inference with both backends linked
+        working-directory: native/audio-core
+        run: cargo test --features whisper,sherpa real_sensevoice_inference -- --ignored --nocapture
