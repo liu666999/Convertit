@@ -6,10 +6,12 @@
 #include <cstdlib>
 #include <string>
 
-// Flags: bit 0 = strict, bit 1 = FP16, bit 2 = quantized-only HTP.
+// Flags: bit 0 = strict, bits 1-2 = precision, bits 3-5 = HTP performance.
 static std::string qnn_provider(int backend,int policy) {
-    if ((backend != 1 && backend != 2) || policy < 0 || policy > 5 || (policy & 6) == 6 || (backend == 2 && (policy & 6))) return {};
-    return std::string(backend == 1 ? "qnn-htp:" : "qnn-gpu:") + ((policy & 1) ? "strict:" : "mixed:") + ((policy & 2) ? "fp16" : (policy & 4) ? "quantized" : "auto");
+    const unsigned perf=static_cast<unsigned>(policy)>>3;
+    if ((backend != 1 && backend != 2) || policy < 0 || perf > 4 || (policy & 6) == 6 || (backend == 2 && (policy & ~1))) return {};
+    static const char *modes[]={"default","balanced","burst","sustained_high_performance","power_saver"};
+    return std::string(backend == 1 ? "qnn-htp:" : "qnn-gpu:") + ((policy & 1) ? "strict:" : "mixed:") + ((policy & 2) ? "fp16" : (policy & 4) ? "quantized" : "auto") + ":" + modes[perf];
 }
 #include "sherpa-onnx/c-api/c-api.h"
 

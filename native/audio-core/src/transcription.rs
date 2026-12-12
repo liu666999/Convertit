@@ -255,7 +255,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
-        if !(0..=5).contains(&policy) || (policy & 6)==6 || (preference!=1 && (policy&6)!=0) {return Err("Invalid QNN policy".into());}
+        if policy<0 || policy>>3>4 || (policy & 6)==6 || (preference!=1 && (policy& !1)!=0) {return Err("Invalid QNN policy".into());}
         if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
         let mut selected=4i32;

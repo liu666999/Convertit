@@ -26,7 +26,13 @@ adapter = r'''
     const bool strict = policy.rfind("strict:", 0) == 0;
     const bool mixed = policy.rfind("mixed:", 0) == 0;
     if (!strict && !mixed) throw std::runtime_error("Invalid QNN policy");
-    const std::string precision = policy.substr(policy.find(':') + 1);
+    const auto precision_start = policy.find(':') + 1;
+    const auto perf_start = policy.find(':', precision_start);
+    const std::string precision = policy.substr(precision_start, perf_start == std::string::npos ? std::string::npos : perf_start - precision_start);
+    const std::string perf = perf_start == std::string::npos ? "default" : policy.substr(perf_start + 1);
+    if (perf != "default" && perf != "balanced" && perf != "burst" && perf != "sustained_high_performance" && perf != "power_saver")
+      throw std::runtime_error("Invalid QNN performance policy");
+    if (gpu && perf != "default") throw std::runtime_error("HTP-only performance policy");
     if (precision != "auto" && precision != "fp16" && precision != "quantized")
       throw std::runtime_error("Invalid QNN precision policy");
     if (gpu && precision != "auto") throw std::runtime_error("HTP-only precision policy");
@@ -41,6 +47,7 @@ adapter = r'''
     std::unordered_map<std::string, std::string> qnn_options{
         {"backend_path", htp ? "libQnnHtp.so" : "libQnnGpu.so"}};
     if (htp && precision != "auto") qnn_options["enable_htp_fp16_precision"] = precision == "fp16" ? "1" : "0";
+    if (htp && perf != "default") qnn_options["htp_performance_mode"] = perf;
     if (strict) options.AddConfigEntry("session.disable_cpu_ep_fallback", "1");
     options.AppendExecutionProvider("QNN", qnn_options);
     return options;

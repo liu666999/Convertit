@@ -37,6 +37,7 @@ internal fun SpeechPanel() {
     var acceleration by rememberSaveable { mutableStateOf(SpeechCore.Acceleration.AUTO) }
     var strategy by rememberSaveable { mutableStateOf(SpeechCore.QnnStrategy.MIXED) }
     var precision by rememberSaveable { mutableStateOf(SpeechCore.HtpPrecision.AUTO) }
+    var performance by rememberSaveable { mutableStateOf(SpeechCore.HtpPerformance.DEFAULT) }
     val backends = capabilities[engine].orEmpty()
     LaunchedEffect(probeRevision) {
         probing = true
@@ -135,6 +136,7 @@ internal fun SpeechPanel() {
         else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it }
         if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
         if (modelActions) FeatureSection("模型管理",when(engine) { SpeechCore.Engine.SHERPA -> "SenseVoice · ONNX 模型及词表"; SpeechCore.Engine.WHISPER_ONNX -> "Whisper · 编码器、解码器及词表"; else -> "Whisper · GGML 模型" }) {
+            ModelStoragePanel(engine,modelId,!busy,revision)
             ModelImportPanel(engine,!busy) { revision++ }
             ModelDownloadPanel(engine,modelId,!busy) { revision++ }
             TextButton(onClick = { modelActions = false }) { Text("收起") }
@@ -150,6 +152,8 @@ internal fun SpeechPanel() {
                 display = { if (it == SpeechCore.QnnStrategy.STRICT) "严格硬件加速" else "混合推理 · CPU协同" }) { strategy = it }
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) ParameterChoice("NPU 精度",SpeechCore.HtpPrecision.entries,precision,!busy,
                 display = { when(it) { SpeechCore.HtpPrecision.AUTO -> "自动匹配"; SpeechCore.HtpPrecision.FP16 -> "FP16 浮点"; SpeechCore.HtpPrecision.QUANTIZED -> "保留量化格式" } }) { precision = it }
+            if (acceleration == SpeechCore.Acceleration.QNN_HTP) ParameterChoice("NPU 性能模式",SpeechCore.HtpPerformance.entries,performance,!busy,
+                display = { when(it) { SpeechCore.HtpPerformance.DEFAULT -> "系统默认"; SpeechCore.HtpPerformance.BALANCED -> "均衡"; SpeechCore.HtpPerformance.BURST -> "短时爆发"; SpeechCore.HtpPerformance.SUSTAINED -> "持续高性能"; SpeechCore.HtpPerformance.POWER_SAVER -> "节能" } }) { performance = it }
             Text(if (strategy == SpeechCore.QnnStrategy.STRICT) "严格模式：不支持的模型算子将导致初始化失败。" else "混合模式：优先选定硬件，允许不支持的算子由 CPU 执行。实际分配仍需诊断。",
                 style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) Text("精度设置不会重新量化模型。INT8/INT4 取决于模型本身及运行库支持。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -164,15 +168,17 @@ internal fun SpeechPanel() {
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
         PrimaryAction("开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && (threads.toIntOrNull() ?: 0) in 1..64) {
-                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision)))
+                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance)))
                 val selectedFormat = format
                 TaskCenter.submit("识别", modelId, job::cancel) { report ->
+                    var summary = ""
                     val text = job.run { p ->
                         val provider = p.backend?.let { " · 会话 " + backendLabel(it) } ?: ""
                         val speed = if (p.processedMs > 0 && p.elapsedMs > 0) " · %.2f× 实时".format(java.util.Locale.ROOT,p.processedMs.toDouble()/p.elapsedMs) else ""
-                        report(p.phase.name + " " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed)
+                        summary = "音频 " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed
+                        report(p.phase.name + " · " + summary)
                     }
-                    TaskCenter.Output(text, selectedFormat)
+                    TaskCenter.Output(text, selectedFormat, summary = summary)
                 }
         }
         if (task != null) {

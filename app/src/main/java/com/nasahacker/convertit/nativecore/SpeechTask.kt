@@ -26,7 +26,8 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         check(started.compareAndSet(false, true))
         var backend: SpeechCore.Acceleration? = null
         val start = android.os.SystemClock.elapsedRealtime()
-        fun emit(phase: Phase, ms: Long = 0) { runCatching { report(Progress(phase, ms, backend, android.os.SystemClock.elapsedRealtime() - start)) } }
+        var processed = 0L
+        fun emit(phase: Phase, ms: Long = processed) { processed = maxOf(processed,ms); runCatching { report(Progress(phase, processed, backend, android.os.SystemClock.elapsedRealtime() - start)) } }
         try {
             checkActive()
             if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {

@@ -22,6 +22,7 @@ internal fun ModelImportPanel(engine: SpeechCore.Engine, enabled: Boolean, insta
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
+    var verify by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var id by remember { mutableStateOf("") }
@@ -36,44 +37,61 @@ internal fun ModelImportPanel(engine: SpeechCore.Engine, enabled: Boolean, insta
     var tokenHash by remember { mutableStateOf("") }
     val cancel = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) { onDispose { cancel.set(true) } }
-    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) model = it }
-    val decoderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) decoder = it }
-    val tokenPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) tokens = it }
+    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            model = uri
+            size = ""; hash = ""
+            if (id.isBlank()) {
+                val fileName = runCatching { context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+                id = (fileName ?: "local-model").substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"),"_").take(80).ifBlank { "local-model" }
+            }
+        }
+    }
+    val decoderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) { decoder = it; decoderSize = ""; decoderHash = "" } }
+    val tokenPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) { tokens = it; tokenSize = ""; tokenHash = "" } }
     OutlinedButton(enabled = enabled && !busy, onClick = { open = true }) { Text("导入离线模型") }
     if (status.isNotBlank()) Text(status)
     if (open) {
         val sherpa = engine != SpeechCore.Engine.WHISPER
         val whisperOnnx = engine == SpeechCore.Engine.WHISPER_ONNX
-        val valid = id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && model != null &&
-            (size.toLongOrNull() ?: 0L) > 0 && hash.matches(Regex("[0-9a-fA-F]{64}")) &&
-            (!sherpa || (tokens != null && (tokenSize.toLongOrNull() ?: 0L) > 0 && tokenHash.matches(Regex("[0-9a-fA-F]{64}"))))
-        val ready = valid && (!whisperOnnx || (decoder != null && (decoderSize.toLongOrNull() ?: 0L) > 0 && decoderHash.matches(Regex("[0-9a-fA-F]{64}"))))
+        fun validFile(uri: Uri?, bytes: String, digest: String) = uri != null &&
+            (!verify || ((bytes.toLongOrNull() ?: 0L)>0 && digest.matches(Regex("[0-9a-fA-F]{64}"))))
+        val ready = id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && validFile(model,size,hash) &&
+            (!sherpa || validFile(tokens,tokenSize,tokenHash)) && (!whisperOnnx || validFile(decoder,decoderSize,decoderHash))
         AlertDialog(onDismissRequest = { if (!busy) open = false },
             title = { Text("安装 " + engine.name + " 模型") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(id, { id = it }, label = { Text("模型标识") }, enabled = !busy)
                     OutlinedButton(enabled = !busy, onClick = { modelPicker.launch(arrayOf("*/*")) }) { Text(model?.lastPathSegment ?: if (whisperOnnx) "选择 encoder.onnx" else "选择模型文件") }
-                    OutlinedTextField(size, { size = it }, label = { Text("预期字节数") }, enabled = !busy)
-                    OutlinedTextField(hash, { hash = it }, label = { Text("可信来源 SHA256") }, enabled = !busy)
+                    Row { Checkbox(verify,{verify = it},enabled = !busy); Text("核对可信来源的大小及 SHA-256") }
+                    if (verify) {
+                        OutlinedTextField(size, { size = it }, label = { Text("预期字节数") }, enabled = !busy)
+                        OutlinedTextField(hash, { hash = it }, label = { Text("可信来源 SHA256") }, enabled = !busy)
+                    } else Text("仅导入你信任的本地模型。软件自动计算指纹，但不能证明来源可信。")
                     if (sherpa) {
                         OutlinedButton(enabled = !busy, onClick = { tokenPicker.launch(arrayOf("*/*")) }) { Text(tokens?.lastPathSegment ?: "选择 tokens.txt") }
-                        OutlinedTextField(tokenSize, { tokenSize = it }, label = { Text("词表字节数") }, enabled = !busy)
-                        OutlinedTextField(tokenHash, { tokenHash = it }, label = { Text("词表 SHA256") }, enabled = !busy)
+                        if (verify) {
+                            OutlinedTextField(tokenSize, { tokenSize = it }, label = { Text("词表字节数") }, enabled = !busy)
+                            OutlinedTextField(tokenHash, { tokenHash = it }, label = { Text("词表 SHA256") }, enabled = !busy)
+                        }
                     }
                     if (whisperOnnx) {
                         Text("使用 Sherpa-ONNX 导出的同一套编码器、解码器及词表。")
                         OutlinedButton(enabled = !busy,onClick = { decoderPicker.launch(arrayOf("*/*")) }) { Text(decoder?.lastPathSegment ?: "选择 decoder.onnx") }
-                        OutlinedTextField(decoderSize,{ decoderSize = it },label = { Text("解码器字节数") },enabled = !busy)
-                        OutlinedTextField(decoderHash,{ decoderHash = it },label = { Text("解码器 SHA256") },enabled = !busy)
+                        if (verify) {
+                            OutlinedTextField(decoderSize,{ decoderSize = it },label = { Text("解码器字节数") },enabled = !busy)
+                            OutlinedTextField(decoderHash,{ decoderHash = it },label = { Text("解码器 SHA256") },enabled = !busy)
+                        }
                     }
                     if (busy) LinearProgressIndicator()
                 }
             },
             confirmButton = { TextButton(enabled = ready && !busy, onClick = {
-                val modelSource = SpeechModels.Source(model!!, size.toLong(), hash)
-                val tokenSource = if (sherpa) SpeechModels.Source(tokens!!, tokenSize.toLong(), tokenHash) else null
-                val decoderSource = if (whisperOnnx) SpeechModels.Source(decoder!!,decoderSize.toLong(),decoderHash) else null
+                fun source(uri: Uri,bytes: String,digest: String) = if (verify) SpeechModels.Source(uri,bytes.toLong(),digest) else SpeechModels.Source(uri)
+                val modelSource = source(model!!,size,hash)
+                val tokenSource = if (sherpa) source(tokens!!,tokenSize,tokenHash) else null
+                val decoderSource = if (whisperOnnx) source(decoder!!,decoderSize,decoderHash) else null
                 val modelId = id
                 cancel.set(false)
                 busy = true
@@ -88,7 +106,7 @@ internal fun ModelImportPanel(engine: SpeechCore.Engine, enabled: Boolean, insta
                     } catch (e: Exception) { status = e.message ?: "安装失败" }
                     finally { busy = false }
                 }
-            }) { Text("校验并安装") } },
+            }) { Text(if (verify) "校验并安装" else "导入并计算指纹") } },
             dismissButton = { TextButton(onClick = { if (busy) cancel.set(true) else open = false }) { Text("取消") } })
     }
 }

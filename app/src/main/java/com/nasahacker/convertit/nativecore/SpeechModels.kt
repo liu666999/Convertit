@@ -9,7 +9,8 @@ import java.security.MessageDigest
 import java.util.UUID
 
 object SpeechModels {
-    data class Source(val uri: Uri, val bytes: Long, val sha256: String)
+    data class Source(val uri: Uri, val bytes: Long = 0, val sha256: String = "")
+    data class ModelInfo(val id: String, val engine: SpeechCore.Engine, val bytes: Long, val directory: String)
     data class Installed(val model: File, val tokens: File?)
     private fun root(context: Context) = File(context.filesDir, "speech-models").apply {
         if (!isDirectory && !mkdirs() && !isDirectory) throw IOException("Cannot create model directory")
@@ -18,8 +19,8 @@ object SpeechModels {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
     }
     private fun copyVerified(context: Context, source: Source, target: File, active: () -> Boolean) {
-        require(source.bytes > 0 && source.sha256.matches(Regex("[0-9a-fA-F]{64}")))
-        if (target.parentFile!!.usableSpace < source.bytes) throw IOException("Insufficient model storage")
+        require(source.bytes >= 0 && (source.sha256.isBlank() || source.sha256.matches(Regex("[0-9a-fA-F]{64}"))))
+        if (source.bytes > 0 && target.parentFile!!.usableSpace < source.bytes) throw IOException("Insufficient model storage")
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
         val input = context.contentResolver.openInputStream(source.uri) ?: throw IOException("Cannot open model")
@@ -31,7 +32,8 @@ object SpeechModels {
                     val n = stream.read(buffer)
                     if (n < 0) break
                     if (n == 0) continue
-                    if (n.toLong() > source.bytes - total) throw IOException("Model size mismatch")
+                    if (source.bytes > 0 && n.toLong() > source.bytes - total) throw IOException("Model size mismatch")
+                    if (n.toLong() > 16L * 1024 * 1024 * 1024 - total) throw IOException("Model exceeds 16 GiB local file limit")
                     output.write(buffer, 0, n)
                     digest.update(buffer, 0, n)
                     total += n
@@ -40,7 +42,8 @@ object SpeechModels {
             }
         }
         val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-        if (total != source.bytes || !hash.equals(source.sha256, true)) throw IOException("Model integrity mismatch")
+        if (total == 0L || (source.bytes > 0 && total != source.bytes) || (source.sha256.isNotBlank() && !hash.equals(source.sha256, true))) throw IOException("Model integrity mismatch")
+        File(target.parentFile,target.name + ".sha256").writeText(hash + "\n")
     }
     @Synchronized
     fun install(context: Context, id: String, engine: SpeechCore.Engine, model: Source,
@@ -118,6 +121,7 @@ object SpeechModels {
                 }
                 val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
                 if (total != source.bytes || !hash.equals(source.sha256, true)) throw IOException("Model integrity mismatch")
+                File(target.parentFile,target.name + ".sha256").writeText(hash + "\n")
                 return
             } finally { connection.disconnect() }
         }
@@ -167,6 +171,13 @@ object SpeechModels {
         if ((leases[id] ?: 0) > 0) return false
         val dir = File(root(context), id)
         return dir.isDirectory && File(dir, "engine").isFile && dir.deleteRecursively()
+    }
+
+    fun info(context: Context, id: String, engine: SpeechCore.Engine): ModelInfo {
+        val installed = open(context,id,engine)
+        val dir = requireNotNull(installed.model.parentFile)
+        val bytes = listOf("model","decoder.onnx","tokens.txt").sumOf { File(dir,it).length() }
+        return ModelInfo(id,engine,bytes,dir.absolutePath)
     }
 
     fun list(context: Context): List<String> = root(context).listFiles().orEmpty()

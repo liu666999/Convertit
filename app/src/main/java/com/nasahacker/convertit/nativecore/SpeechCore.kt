@@ -9,15 +9,18 @@ object SpeechCore {
     enum class Format { TXT, SRT, VTT }
     enum class QnnStrategy { MIXED, STRICT }
     enum class HtpPrecision { AUTO, FP16, QUANTIZED }
-    data class QnnOptions(val strategy: QnnStrategy = QnnStrategy.MIXED, val precision: HtpPrecision = HtpPrecision.AUTO) {
+    enum class HtpPerformance { DEFAULT, BALANCED, BURST, SUSTAINED, POWER_SAVER }
+    data class QnnOptions(val strategy: QnnStrategy = QnnStrategy.MIXED, val precision: HtpPrecision = HtpPrecision.AUTO, val performance: HtpPerformance = HtpPerformance.DEFAULT) {
         fun nativeFlags(acceleration: Acceleration): Int {
             if (acceleration !in listOf(Acceleration.QNN_HTP,Acceleration.QNN_GPU)) return 0
             val mode = if (strategy == QnnStrategy.STRICT) 1 else 0
-            return mode or if (acceleration == Acceleration.QNN_HTP) when(precision) {
+            val precisionFlags = if (acceleration == Acceleration.QNN_HTP) when(precision) {
                 HtpPrecision.AUTO -> 0
                 HtpPrecision.FP16 -> 2
                 HtpPrecision.QUANTIZED -> 4
             } else 0
+            val perfFlags = if (acceleration == Acceleration.QNN_HTP) performance.ordinal shl 3 else 0
+            return mode or precisionFlags or perfFlags
         }
     }
     @JvmStatic private external fun configureQnnNative(path: String): Boolean

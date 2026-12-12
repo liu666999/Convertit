@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Process-scoped FIFO worker. Transcript payloads live in private files, not preferences. */
 object TaskCenter {
-    data class Output(val value: String, val format: SpeechCore.Format? = null, val stored: Boolean = false)
+    data class Output(val value: String, val format: SpeechCore.Format? = null, val stored: Boolean = false, val summary: String = "")
     data class Job(val id: String, val kind: String, val title: String,
         val status: String = "等待", val finished: Boolean = false, val output: Output? = null)
     private data class Pending(val id: String, val stopped: AtomicBoolean, val work: ((String) -> Unit) -> Output)
@@ -56,8 +56,8 @@ object TaskCenter {
                 val item = array.getJSONObject(i)
                 val id = item.getString("id")
                 val format = item.optString("format").takeIf { it.isNotEmpty() }?.let { SpeechCore.Format.valueOf(it) }
-                val output = if (item.optBoolean("stored") && format != null && transcript(id).isFile) Output("",format,true)
-                    else if (item.has("value") && !item.optBoolean("stored")) stored(id,Output(item.getString("value"),format)) else null
+                val output = if (item.optBoolean("stored") && format != null && transcript(id).isFile) Output("",format,true,item.optString("summary"))
+                    else if (item.has("value") && !item.optBoolean("stored")) stored(id,Output(item.getString("value"),format,summary = item.optString("summary"))) else null
                 Job(id,item.getString("kind"),item.getString("title"),
                     if (item.optBoolean("finished")) item.getString("status") else "进程终止，任务中断",true,output)
             }.getOrNull()
@@ -77,6 +77,7 @@ object TaskCenter {
             job.output?.let {
                 if (it.stored) item.put("stored",true) else item.put("value",it.value)
                 it.format?.let { f -> item.put("format",f.name) }
+                if (it.summary.isNotBlank()) item.put("summary",it.summary.take(512))
             }
             array.put(item)
         }
@@ -109,7 +110,7 @@ object TaskCenter {
             else {
                 update(p.id) { it.copy(status = "运行中") }
                 val output = stored(p.id,p.work { message -> update(p.id) { it.copy(status = message) } })
-                update(p.id) { it.copy(status = "已完成", finished = true, output = output) }
+                update(p.id) { it.copy(status = if (output.summary.isBlank()) "已完成" else "已完成 · " + output.summary, finished = true, output = output) }
             }
         } catch (e: Exception) {
             update(p.id) { it.copy(status = if (p.stopped.get()) "已取消" else e.message ?: "失败", finished = true) }
