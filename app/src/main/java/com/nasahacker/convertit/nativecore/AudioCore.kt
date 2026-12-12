@@ -52,9 +52,9 @@ object AudioCore {
         require(options.vbr in 0..9 && options.aacQuality in 0..5)
         require(options.aacQuality == 0 || format in setOf(MergeFormat.AAC, MergeFormat.M4A))
         check(loaded) { "Native audio core unavailable" }
-        require(input.isFile && rate in 8000..768000 && channels in 1..8)
-        require(depth in setOf(16,24,32,132,164) && bitrate in 1..1000 && compression in 0..8)
-        require(format != MergeFormat.FLAC || depth in setOf(16,24,32))
+        require(input.isFile && (rate == 0 || rate in 8000..768000) && channels in 0..8)
+        require(depth in setOf(0,16,24,32,132,164) && bitrate in 1..1000 && compression in 0..8)
+        require(format != MergeFormat.FLAC || depth in setOf(0,16,24,32))
         require(format in setOf(MergeFormat.WAV,MergeFormat.FLAC) || channels <= 2)
         return java.io.File(convertNative(arrayOf(input.absolutePath),output.absolutePath,rate,channels,depth,0,format.nativeId,bitrate,compression,options.quality.ordinal,options.mp3Mode.ordinal,options.vbr,options.metadata,options.covers,options.aacQuality,callback))
     }

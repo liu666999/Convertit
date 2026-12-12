@@ -151,7 +151,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_conver
     use jni::{objects::JString,objects::JValue};
     let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
         let n=env.get_array_length(&inputs).map_err(|e|e.to_string())?;
-        if n!=1||!(8000..=768000).contains(&rate)||!(1..=8).contains(&channels)||!(0..=60000).contains(&gap_ms){return Err("Invalid conversion parameters".into());}
+        if n!=1||(rate!=0 && !(8000..=768000).contains(&rate))||(channels!=0 && !(1..=8).contains(&channels))||!(0..=60000).contains(&gap_ms){return Err("Invalid conversion parameters".into());}
         let mut paths=Vec::with_capacity(n as usize);
         for i in 0..n{
             let obj=env.get_object_array_element(&inputs,i).map_err(|e|e.to_string())?;
@@ -161,7 +161,10 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_conver
             paths.push(path);
         }
         let output:String=env.get_string(&output).map_err(|e|e.to_string())?.into();
-        let depth=match depth{16=>WavDepth::I16,24=>WavDepth::I24,32=>WavDepth::I32,132=>WavDepth::F32,164=>WavDepth::F64,_=>return Err("Invalid WAV depth".into())};
+        let source=if rate==0 || channels==0 || depth==0 {Some(probe_source(&paths[0]).map_err(|e|format!("Cannot probe original audio: {e}"))?)}else{None};
+        let rate=if rate==0{source.as_ref().unwrap().audio.sample_rate as i32}else{rate};
+        let channels=if channels==0{source.as_ref().unwrap().audio.channels as i32}else{channels};
+        let depth=match depth{0=>source.as_ref().and_then(|s|s.depth).ok_or("Source has no known PCM depth; choose an explicit depth")?,16=>WavDepth::I16,24=>WavDepth::I24,32=>WavDepth::I32,132=>WavDepth::F32,164=>WavDepth::F64,_=>return Err("Invalid WAV depth".into())};
         let layout=ChannelLayout::standard(channels as u32).ok_or("Invalid channel layout")?;
         let quality=match quality_id{0=>ResampleQuality::Fast,1=>ResampleQuality::Standard,2=>ResampleQuality::High,3=>ResampleQuality::Ultra,_=>return Err("Invalid resampling quality".into())};
         let mp3_control=match mp3_mode{0=>Mp3RateControl::Cbr(bitrate as u32),1 if (0..=9).contains(&vbr)=>Mp3RateControl::Vbr(vbr as u8),2=>Mp3RateControl::Abr(bitrate as u32),_=>return Err("Invalid MP3 mode".into())};

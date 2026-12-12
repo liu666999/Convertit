@@ -69,13 +69,13 @@ class ToolsActivity : ComponentActivity() {
         var metadata by remember { mutableStateOf(false) }
         var covers by remember { mutableStateOf(false) }
         var advanced by remember { mutableStateOf(false) }
-        val valid = (!converting || mp3Mode != AudioCore.Mp3Mode.VBR || vbr.toIntOrNull() in 0..9) && (rate.toIntOrNull() ?: 0) in 8000..768000 &&
-            (channels.toIntOrNull() ?: 0) in 1..8 &&
-            depth.toIntOrNull() in listOf(16,24,32,132,164) &&
+        val valid = (!converting || mp3Mode != AudioCore.Mp3Mode.VBR || vbr.toIntOrNull() in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
+            ((converting && channels == "0") || (channels.toIntOrNull() ?: 0) in 1..8) &&
+            (depth.toIntOrNull() in listOf(16,24,32,132,164) || (converting && depth == "0" && format in listOf(AudioCore.MergeFormat.WAV,AudioCore.MergeFormat.FLAC))) &&
             (gap.toIntOrNull() ?: -1) in 0..60000 &&
             (bitrate.toIntOrNull() ?: 0) in 1..1000 &&
             (compression.toIntOrNull() ?: -1) in 0..8 &&
-            (format != AudioCore.MergeFormat.FLAC || depth.toIntOrNull() in listOf(16,24,32)) &&
+            (format != AudioCore.MergeFormat.FLAC || (depth.toIntOrNull() in listOf(16,24,32) || (converting && depth == "0"))) &&
             (format in listOf(AudioCore.MergeFormat.WAV, AudioCore.MergeFormat.FLAC) || (channels.toIntOrNull() ?: 0) <= 2)
         var status by remember { mutableStateOf("") }
         val jobs by TaskCenter.jobs.collectAsState()
@@ -114,9 +114,9 @@ class ToolsActivity : ComponentActivity() {
                 title = { Text("输出参数") },
                 text = {
                     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                        OutlinedTextField(rate, { rate = it }, label = { Text("采样率 Hz") })
-                        OutlinedTextField(channels, { channels = it }, label = { Text("声道数") })
-                        OutlinedTextField(depth, { depth = it }, label = { Text("位深：16/24/32/132(F32)/164(F64)") })
+                        OutlinedTextField(rate, { rate = it }, label = { Text(if (converting) "采样率 Hz（0保留原始）" else "采样率 Hz") })
+                        OutlinedTextField(channels, { channels = it }, label = { Text(if (converting) "声道数（0保留原始）" else "声道数") })
+                        OutlinedTextField(depth, { depth = it }, label = { Text(if (converting) "位深：0原始/16/24/32/132(F32)/164(F64)" else "位深：16/24/32/132(F32)/164(F64)") })
                         if (!converting) OutlinedTextField(gap, { gap = it }, label = { Text("间隔 ms") })
                         OutlinedTextField(bitrate, { bitrate = it }, label = { Text("码率 kbps") })
                         OutlinedTextField(compression, { compression = it }, label = { Text("FLAC 压缩等级") })
