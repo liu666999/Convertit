@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['feature/silk-rust-integration']
-    paths: ['native/ffmpeg/**', '.github/workflows/native-ffmpeg.yml']
+    paths: ['native/ffmpeg/**', 'native/audio-core/**', '.github/workflows/native-ffmpeg.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -18,6 +18,11 @@ jobs:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: liu666999/silk-v3-decoder
+          ref: 507be6bca8ce1fb977a061481f1d79e8c610e309
+          path: third-party/silk-sdk
       - name: Install NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;29.0.14206865'
@@ -37,10 +42,35 @@ jobs:
           for lib in avcodec avformat avutil swresample mp3lame; do
             test -s "out/${{ matrix.abi }}/lib/lib$lib.a"
           done
+      - name: Link unified Rust audio core
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          rustup default stable
+          case "$ABI" in
+            arm64-v8a) target=aarch64-linux-android ;;
+            armeabi-v7a) target=armv7-linux-androideabi ;;
+            x86_64) target=x86_64-linux-android ;;
+          esac
+          rustup target add "$target"
+          cargo install cargo-ndk --locked
+          export SILK_SDK_DIR="$GITHUB_WORKSPACE/third-party/silk-sdk/silk"
+          export FFMPEG_PREFIX="$GITHUB_WORKSPACE/out/$ABI"
+          cd native/audio-core
+          cargo ndk -t "$ABI" --platform 21 -o "$GITHUB_WORKSPACE/jni" build --release --features silk,ffmpeg
+      - name: Inspect native ELF
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          so="jni/$ABI/libconvertit_audio_core.so"
+          test -s "$so"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -lW "$so" | tee "out/$ABI/elf-program-headers.txt"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$so" | tee "out/$ABI/elf-dynamic.txt"
       - uses: actions/upload-artifact@v5
         with:
           name: ffmpeg-${{ matrix.abi }}
           path: |
             out/
+            jni/
             sources/download-sha256.txt
           if-no-files-found: error
