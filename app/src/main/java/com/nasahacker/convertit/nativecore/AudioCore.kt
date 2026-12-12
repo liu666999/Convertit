@@ -33,7 +33,7 @@ object AudioCore {
 
     @JvmStatic private external fun concatenateNative(
         inputs: Array<String>, output: String, rate: Int, channels: Int,
-        depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, callback: ConcatenationCallback
+        depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, quality: Int, mp3Mode: Int, vbr: Int, aacQuality: Int, callback: ConcatenationCallback
     ): String
 
     enum class Resampling { FAST, STANDARD, HIGH, ULTRA }
@@ -68,17 +68,19 @@ object AudioCore {
         inputs: List<java.io.File>, output: java.io.File, rate: Int = 48000,
         channels: Int = 2, depth: Int = 24, gapMs: Int = 0,
         format: MergeFormat = MergeFormat.WAV, bitrate: Int = 192, compression: Int = 5,
-        callback: ConcatenationCallback
+        options: ConvertOptions = ConvertOptions(), callback: ConcatenationCallback
     ): java.io.File {
         check(loaded) { "Native audio core unavailable" }
         require(inputs.size in 2..1000)
+        require(options.vbr in 0..9 && options.aacQuality in 0..5)
+        require(options.aacQuality == 0 || format in setOf(MergeFormat.AAC,MergeFormat.M4A))
         require(rate in 8000..768000 && channels in 1..8 && gapMs in 0..60000)
         require(depth in setOf(16, 24, 32, 132, 164))
         require(bitrate in 1..1000 && compression in 0..8)
         require(format != MergeFormat.FLAC || depth in setOf(16, 24, 32))
         require(format in setOf(MergeFormat.WAV, MergeFormat.FLAC) || channels <= 2)
         return java.io.File(concatenateNative(inputs.map { it.absolutePath }.toTypedArray(),
-            output.absolutePath, rate, channels, depth, gapMs, format.nativeId, bitrate, compression, callback))
+            output.absolutePath, rate, channels, depth, gapMs, format.nativeId, bitrate, compression, options.quality.ordinal, options.mp3Mode.ordinal, options.vbr, options.aacQuality, callback))
     }
 
     fun detect(input: InputStream): Codec {

@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.nasahacker.convertit.nativecore.*
@@ -45,7 +47,8 @@ class ToolsActivity : ComponentActivity() {
     }
 
     @Composable private fun Tools() {
-        var page by remember { mutableStateOf(3) }
+        var page by rememberSaveable { mutableStateOf(3) }
+        val holder = rememberSaveableStateHolder()
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Text("ConvertIt", style = MaterialTheme.typography.headlineMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -54,27 +57,27 @@ class ToolsActivity : ComponentActivity() {
                 TextButton(onClick = { page = 1 }) { Text("语音识别") }
                 TextButton(onClick = { page = 2 }) { Text("任务") }
             }
-            when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); 2 -> TaskPanel(); else -> MergePanel(true) }
+            holder.SaveableStateProvider(page) { when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); 2 -> TaskPanel(); else -> MergePanel(true) } }
         }
     }
 
     @Composable private fun MergePanel(converting: Boolean = false) {
         val sources = remember { mutableStateListOf<Uri>() }
-        var format by remember { mutableStateOf(AudioCore.MergeFormat.WAV) }
+        var format by rememberSaveable { mutableStateOf(AudioCore.MergeFormat.WAV) }
         var expanded by remember { mutableStateOf(false) }
-        var name by remember { mutableStateOf(if (converting) "converted" else "merged") }
-        var rate by remember { mutableStateOf("48000") }
-        var channels by remember { mutableStateOf("2") }
-        var depth by remember { mutableStateOf("24") }
-        var gap by remember { mutableStateOf("0") }
-        var bitrate by remember { mutableStateOf("192") }
-        var compression by remember { mutableStateOf("5") }
-        var quality by remember { mutableStateOf(AudioCore.Resampling.STANDARD) }
-        var mp3Mode by remember { mutableStateOf(AudioCore.Mp3Mode.CBR) }
-        var vbr by remember { mutableStateOf("2") }
-        var aacQuality by remember { mutableStateOf(0) }
-        var metadata by remember { mutableStateOf(false) }
-        var covers by remember { mutableStateOf(false) }
+        var name by rememberSaveable { mutableStateOf(if (converting) "converted" else "merged") }
+        var rate by rememberSaveable { mutableStateOf("48000") }
+        var channels by rememberSaveable { mutableStateOf("2") }
+        var depth by rememberSaveable { mutableStateOf("24") }
+        var gap by rememberSaveable { mutableStateOf("0") }
+        var bitrate by rememberSaveable { mutableStateOf("192") }
+        var compression by rememberSaveable { mutableStateOf("5") }
+        var quality by rememberSaveable { mutableStateOf(AudioCore.Resampling.STANDARD) }
+        var mp3Mode by rememberSaveable { mutableStateOf(AudioCore.Mp3Mode.CBR) }
+        var vbr by rememberSaveable { mutableStateOf("2") }
+        var aacQuality by rememberSaveable { mutableStateOf(0) }
+        var metadata by rememberSaveable { mutableStateOf(false) }
+        var covers by rememberSaveable { mutableStateOf(false) }
         val tags = remember { mutableStateMapOf<String,String>() }
         var coverUri by remember { mutableStateOf<Uri?>(null) }
         var info by remember { mutableStateOf<String?>(null) }
@@ -86,7 +89,7 @@ class ToolsActivity : ComponentActivity() {
             }
         }
         var advanced by remember { mutableStateOf(false) }
-        val valid = (!converting || format != AudioCore.MergeFormat.MP3 || mp3Mode != AudioCore.Mp3Mode.VBR || (vbr.toIntOrNull() ?: -1) in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
+        val valid = (format != AudioCore.MergeFormat.MP3 || mp3Mode != AudioCore.Mp3Mode.VBR || (vbr.toIntOrNull() ?: -1) in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
             ((converting && channels == "0") || (channels.toIntOrNull() ?: 0) in 1..8) &&
             (depth.toIntOrNull() in listOf(16,24,32,132,164) || (converting && depth == "0" && format in listOf(AudioCore.MergeFormat.WAV,AudioCore.MergeFormat.FLAC))) &&
             (gap.toIntOrNull() ?: -1) in 0..60000 &&
@@ -150,7 +153,7 @@ class ToolsActivity : ComponentActivity() {
                         if (!converting) OutlinedTextField(gap, { gap = it }, label = { Text("间隔 ms") })
                         OutlinedTextField(bitrate, { bitrate = it }, label = { Text("码率 kbps") })
                         OutlinedTextField(compression, { compression = it }, label = { Text("FLAC 压缩等级") })
-                        if (converting) {
+                        Column {
                             Text("重采样质量")
                             AudioCore.Resampling.values().forEach { q ->
                                 Row { RadioButton(quality == q, { quality = q }); Text(q.name) }
@@ -169,6 +172,7 @@ class ToolsActivity : ComponentActivity() {
                                 Row { RadioButton(aacQuality != 0, { aacQuality = 3 }); Text("VBR 质量 $aacQuality") }
                                 if (aacQuality != 0) Slider(aacQuality.toFloat(), { aacQuality = it.toInt().coerceIn(1,5) }, valueRange = 1f..5f, steps = 3)
                             }
+                            if (converting) {
                             Row { Checkbox(metadata, { metadata = it }); Text("保留元数据") }
                             Row { Checkbox(covers, { covers = it }); Text("保留封面") }
                             Text("标签编辑（留空不修改）")
@@ -178,6 +182,7 @@ class ToolsActivity : ComponentActivity() {
                             OutlinedButton(onClick = { coverPicker.launch(arrayOf("image/jpeg","image/png")) }) { Text(if (coverUri == null) "替换封面" else "已选择新封面") }
                             if (coverUri != null) TextButton(onClick = { coverUri = null }) { Text("取消替换") }
                             Text("新封面覆盖保留选项。批量转换应用同一组标签。部分格式不支持所有标签或封面。")
+                            }
                         }
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
@@ -194,7 +199,7 @@ class ToolsActivity : ComponentActivity() {
                             }
                         }
                     } else {
-                    val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, rate.toInt(), channels.toInt(), depth.toInt(), gap.toInt(), bitrate.toInt(), compression.toInt(), destination))
+                    val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, rate.toInt(), channels.toInt(), depth.toInt(), gap.toInt(), bitrate.toInt(), compression.toInt(), destination, AudioCore.ConvertOptions(quality,mp3Mode,vbr.toIntOrNull() ?: 2,aacQuality = if (format in listOf(AudioCore.MergeFormat.AAC,AudioCore.MergeFormat.M4A)) aacQuality else 0)))
                     TaskCenter.submit("拼接", name, job::cancel) { report ->
                         val uri = job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }
                         TaskCenter.Output(uri.toString())

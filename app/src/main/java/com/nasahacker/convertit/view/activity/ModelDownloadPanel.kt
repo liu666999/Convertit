@@ -21,6 +21,8 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
     var dialog by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    val jobs by TaskCenter.jobs.collectAsState()
+    val pending = jobs.lastOrNull { it.kind == "模型下载" && !it.finished }
     var status by remember { mutableStateOf("") }
     var id by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -33,10 +35,11 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
     val cancelled = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) { onDispose { cancelled.set(true) } }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = enabled && !busy, onClick = { dialog = true }) { Text("下载模型") }
+        OutlinedButton(enabled = enabled && !busy && pending == null, onClick = { dialog = true }) { Text("下载模型") }
         OutlinedButton(enabled = enabled && !busy && selected.isNotBlank(), onClick = { confirmDelete = true }) { Text("删除模型") }
     }
     if (status.isNotBlank()) Text(status)
+    pending?.let { job -> Row { Text(job.title + " · " + job.status,Modifier.weight(1f)); TextButton(onClick = { TaskCenter.cancel(job.id) }) { Text("取消") } } }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
         title = { Text("删除模型") }, text = { Text("确定删除 $selected？") },
         confirmButton = { TextButton(onClick = {
@@ -77,30 +80,21 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
                 val model = SpeechModels.RemoteSource(url,size.toLong(),hash)
                 val tokens = if (sherpa) SpeechModels.RemoteSource(tokenUrl,tokenSize.toLong(),tokenHash) else null
                 val target = id
-                cancelled.set(false)
-                busy = true
-                fraction = 0f
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            var last = 0L
-                            SpeechModels.download(context,target,engine,model,tokens,{ !cancelled.get() }) { part,n,total ->
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                if (now-last >= 200 || n == total) {
-                                    last = now
-                                    scope.launch {
-                                        fraction = (n.toDouble()/total).toFloat().coerceIn(0f,1f)
-                                        status = "$part: ${(fraction*100).toInt()}%"
-                                    }
-                                }
-                            }
+                val stop = AtomicBoolean(false)
+                val app = context.applicationContext
+                TaskCenter.submit("模型下载",target,{ stop.set(true) }) { report ->
+                    var last = 0L
+                    SpeechModels.download(app,target,engine,model,tokens,{ !stop.get() }) { part,n,total ->
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now-last >= 250 || n == total) {
+                            last = now
+                            report("$part: ${(n.toDouble()/total*100).toInt()}%")
                         }
-                        status = "下载并校验完成"
-                        dialog = false
-                        changed()
-                    } catch (e: Exception) { status = e.message ?: "下载失败" }
-                    finally { busy = false }
+                    }
+                    TaskCenter.Output("模型已安装：$target")
                 }
+                dialog = false
+                status = "已加入任务队列"
             }) { Text("下载并安装") } }, dismissButton = {
                 TextButton(onClick = { if (busy) cancelled.set(true) else dialog = false }) { Text("取消") }
             })

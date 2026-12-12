@@ -41,11 +41,12 @@ internal fun SpeechPanel() {
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
     val busy = task != null || exporting
     var revision by remember { mutableStateOf(0) }
-    LaunchedEffect(engine, revision) {
+    val downloaded = jobs.filter { it.kind == "模型下载" && it.finished }.map { it.id }
+    LaunchedEffect(engine, revision, downloaded) {
         models = withContext(Dispatchers.IO) {
             SpeechModels.list(context).filter { runCatching { SpeechModels.open(context, it, engine) }.isSuccess }
         }
-        modelId = models.firstOrNull().orEmpty()
+        if (modelId !in models) modelId = models.firstOrNull().orEmpty()
     }
     LaunchedEffect(latest?.id) {
         result = ""
