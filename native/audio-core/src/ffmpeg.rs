@@ -1744,3 +1744,54 @@ impl ConversionEngine{
         result
     }
 }
+
+#[derive(Clone)]
+pub struct ConversionTask {
+    id:u64,
+    state:std::sync::Arc<TaskState>,
+}
+struct TaskState {
+    cancelled:std::sync::atomic::AtomicBool,
+    started:std::sync::atomic::AtomicBool,
+    progress:std::sync::Mutex<ConversionProgress>,
+}
+static NEXT_TASK_ID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+impl ConversionTask {
+    pub fn new()->Self{
+        Self{id:NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed),
+            state:std::sync::Arc::new(TaskState{
+                cancelled:std::sync::atomic::AtomicBool::new(false),
+                started:std::sync::atomic::AtomicBool::new(false),
+                progress:std::sync::Mutex::new(ConversionProgress{phase:ProgressPhase::Preparing,processed_us:0,total_us:None,percent:None,speed:None,remaining_us:None})
+            })}
+    }
+    pub fn id(&self)->u64{self.id}
+    pub fn cancel(&self){self.state.cancelled.store(true,std::sync::atomic::Ordering::Release);}
+    pub fn is_cancelled(&self)->bool{self.state.cancelled.load(std::sync::atomic::Ordering::Acquire)}
+    pub fn progress(&self)->ConversionProgress{
+        *self.state.progress.lock().unwrap_or_else(|e|e.into_inner())
+    }
+    pub fn run(&self,input:&str,output:&std::path::Path,target:ConversionTarget,policy:&MetadataPolicy,
+        mut notify:impl FnMut(ConversionProgress))->Result<(),ConversionError>{
+        if self.state.started.swap(true,std::sync::atomic::Ordering::AcqRel){
+            return Err(ConversionError::Audio(WavError::InvalidArgument));
+        }
+        ConversionEngine::convert_with_progress(input,output,target,policy,||!self.is_cancelled(),|p|{
+            *self.state.progress.lock().unwrap_or_else(|e|e.into_inner())=p;
+            notify(p);
+        })
+    }
+}
+impl Default for ConversionTask{fn default()->Self{Self::new()}}
+#[cfg(test)]
+mod task_tests{
+    use super::*;
+    #[test]
+    fn cancellation_shared_across_threads(){
+        let a=ConversionTask::new();
+        let b=a.clone();
+        assert_ne!(a.id(),ConversionTask::new().id());
+        std::thread::spawn(move||b.cancel()).join().unwrap();
+        assert!(a.is_cancelled());
+    }
+}
