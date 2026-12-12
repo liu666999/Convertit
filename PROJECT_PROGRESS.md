@@ -122,3 +122,6 @@ Restore model-only ZIP with strict entry allowlist, bounded extraction, no overw
 
 ## Feature-only batch: model tiers, multilingual ASR and configurable segmentation
 Add pinned upstream Whisper-ONNX Base, Small, Medium, Large-v3 INT8 plus Base/Small FP32 presets alongside Tiny. Full-size Medium/Large FP32 not offered; external-weight graphs not yet supported. The official upstream trees provide filenames/sizes, but device/provider compatibility and actual download remain untested. Extend language identifiers without changing existing ordinals, filter options to SenseVoice's supported languages and common Whisper languages. Add 5–30 second recognition windows and opt-in near-silence whole-window filter (-60 dBFS peak), retain absolute timing and progress. ONNX timestamps remain chunk-level, not word-level. No new builds or tests initiated. QNN graph context caching and provider profiling remain pending.
+
+## Feature-only batch: persistent settings and batch recognition
+Persist engine, acceleration, language, format, thread count, QNN policy and recognition options; remember selected models per engine. Add selection of up to 100 audio files and independent queued recognition jobs, with batch cancellation. No build or test initiated.

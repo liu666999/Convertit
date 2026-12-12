@@ -28,16 +28,18 @@ import kotlinx.coroutines.withContext
 internal fun SpeechPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var source by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var engine by rememberSaveable { mutableStateOf(SpeechCore.Engine.WHISPER) }
+    val preferences = remember(context) { SpeechSettings(context) }
+    var sources by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
+    val source = sources.firstOrNull()
+    var engine by rememberSaveable { mutableStateOf(preferences.enum("engine",SpeechCore.Engine.WHISPER)) }
     var capabilities by remember { mutableStateOf<Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>>(emptyMap()) }
     var probeStatus by remember { mutableStateOf<String?>(null) }
     var probing by remember { mutableStateOf(true) }
     var probeRevision by remember { mutableStateOf(0) }
-    var acceleration by rememberSaveable { mutableStateOf(SpeechCore.Acceleration.AUTO) }
-    var strategy by rememberSaveable { mutableStateOf(SpeechCore.QnnStrategy.MIXED) }
-    var precision by rememberSaveable { mutableStateOf(SpeechCore.HtpPrecision.AUTO) }
-    var performance by rememberSaveable { mutableStateOf(SpeechCore.HtpPerformance.DEFAULT) }
+    var acceleration by rememberSaveable { mutableStateOf(preferences.enum("acceleration",SpeechCore.Acceleration.AUTO)) }
+    var strategy by rememberSaveable { mutableStateOf(preferences.enum("strategy",SpeechCore.QnnStrategy.MIXED)) }
+    var precision by rememberSaveable { mutableStateOf(preferences.enum("precision",SpeechCore.HtpPrecision.AUTO)) }
+    var performance by rememberSaveable { mutableStateOf(preferences.enum("performance",SpeechCore.HtpPerformance.DEFAULT)) }
     val backends = capabilities[engine].orEmpty()
     LaunchedEffect(probeRevision) {
         probing = true
@@ -53,16 +55,20 @@ internal fun SpeechPanel() {
     LaunchedEffect(engine, capabilities, probing) {
         if (!probing && acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO
     }
-    var language by rememberSaveable { mutableStateOf(SpeechCore.Language.AUTO) }
+    var language by rememberSaveable { mutableStateOf(preferences.enum("language",SpeechCore.Language.AUTO)) }
     val languages = SpeechCore.languages(engine)
     LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
-    var chunkSeconds by rememberSaveable { mutableStateOf(30) }
-    var skipQuiet by rememberSaveable { mutableStateOf(false) }
+    var chunkSeconds by rememberSaveable { mutableStateOf(preferences.number("chunk",30).coerceIn(5,30)) }
+    var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
     var advancedRecognition by rememberSaveable { mutableStateOf(false) }
-    var format by rememberSaveable { mutableStateOf(SpeechCore.Format.TXT) }
+    var format by rememberSaveable { mutableStateOf(preferences.enum("format",SpeechCore.Format.TXT)) }
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
-    var threads by rememberSaveable { mutableStateOf("4") }
+    var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,chunkSeconds,skipQuiet,probing) {
+        if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet))
+    }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     val jobs by TaskCenter.jobs.collectAsState()
@@ -88,10 +94,12 @@ internal fun SpeechPanel() {
     var revision by remember { mutableStateOf(0) }
     val downloaded = jobs.filter { it.kind == "模型下载" && it.finished }.map { it.id }
     LaunchedEffect(engine, revision, downloaded) {
+        val selectedEngine = engine
         models = withContext(Dispatchers.IO) {
-            SpeechModels.list(context).filter { runCatching { SpeechModels.open(context, it, engine) }.isSuccess }
+            runCatching { SpeechModels.list(context).filter { runCatching { SpeechModels.open(context, it, selectedEngine) }.isSuccess } }.getOrElse { emptyList() }
         }
-        if (modelId !in models) modelId = models.firstOrNull().orEmpty()
+        val saved = preferences.model(selectedEngine)
+        modelId = saved.takeIf { it in models } ?: models.firstOrNull().orEmpty()
     }
     LaunchedEffect(latest?.id) {
         result = ""
@@ -102,7 +110,12 @@ internal fun SpeechPanel() {
             } catch (e: Exception) { status = e.message ?: "读取失败" }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) { runCatching { context.contentResolver.takePersistableUriPermission(it, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }; source = it } }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { selected ->
+        if (selected.isNotEmpty()) {
+            selected.forEach { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+            sources = ArrayList(selected.distinct().take(100))
+        }
+    }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             val snapshot = result
@@ -121,10 +134,12 @@ internal fun SpeechPanel() {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("离线语音识别",style = MaterialTheme.typography.headlineSmall)
-        AudioPickerTile(if (source == null) "选择音频文件" else selectedName.ifBlank { "已选择音频" },
-            if (source == null) "本地音频 · 离线识别" else "点击更换音频",!busy,speech = true) {
+        AudioPickerTile(if (source == null) "选择音频文件" else if (sources.size > 1) "已选择 ${sources.size} 个音频" else selectedName.ifBlank { "已选择音频" },
+            if (source == null) "本地音频 · 支持批量识别" else "点击重新选择",!busy,speech = true) {
             picker.launch(arrayOf("audio/*","application/octet-stream"))
         }
+        if (sources.size > 1) Text("批量模式：每个音频生成独立任务和识别结果。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (sources.isNotEmpty()) TextButton(enabled = !busy,onClick = { sources = arrayListOf() }) { Text("清空音频") }
         Text("识别引擎",style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             EngineTile("Whisper.cpp","多语言识别",engine == SpeechCore.Engine.WHISPER,!busy,Modifier.weight(1f)) {
@@ -138,7 +153,7 @@ internal fun SpeechPanel() {
             engine = SpeechCore.Engine.WHISPER_ONNX; acceleration = SpeechCore.Acceleration.AUTO
         }
         if (models.isEmpty()) ParameterRow("离线模型","尚未安装 · 管理模型",!busy) { modelActions = true }
-        else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it }
+        else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it; preferences.saveModel(engine,it) }
         if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
         if (modelActions) FeatureSection("模型管理",when(engine) { SpeechCore.Engine.SHERPA -> "SenseVoice · ONNX 模型及词表"; SpeechCore.Engine.WHISPER_ONNX -> "Whisper · 编码器、解码器及词表"; else -> "Whisper · GGML 模型" }) {
             ModelStoragePanel(engine,modelId,!busy,revision) { revision++ }
@@ -181,10 +196,14 @@ internal fun SpeechPanel() {
                 OutlinedTextField(threads,{ threads = it.filter(Char::isDigit).take(2) },label = { Text("线程数（1–64）") },singleLine = true)
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
-        PrimaryAction("开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
-                val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet)))
+        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
+                preferences.saveModel(engine,modelId)
+                val selectedSources = sources.toList()
+                selectedSources.forEachIndexed { index, uri ->
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet)))
                 val selectedFormat = format
-                TaskCenter.submit("识别", modelId, job::cancel) { report ->
+                val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
+                TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
                     var summary = ""
                     val text = job.run { p ->
                         val provider = p.backend?.let { " · 会话 " + backendLabel(it) } ?: ""
@@ -194,10 +213,11 @@ internal fun SpeechPanel() {
                     }
                     TaskCenter.Output(text, selectedFormat, summary = summary)
                 }
+                }
         }
         if (task != null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = { TaskCenter.cancel(task.id) },modifier = Modifier.fillMaxWidth()) { Text("取消识别") }
+            OutlinedButton(onClick = { jobs.filter { it.kind == "识别" && !it.finished }.forEach { TaskCenter.cancel(it.id) } },modifier = Modifier.fillMaxWidth()) { Text("取消识别任务") }
         }
         val visibleStatus = task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() }
         if (visibleStatus.isNotBlank()) Text(visibleStatus)
