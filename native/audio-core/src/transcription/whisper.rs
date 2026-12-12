@@ -80,3 +80,7 @@ mod tests {
         assert_eq!(context.recognize(&samples,0,"en",2,||false),Err(Error::Cancelled));
     }
 }
+
+#[cfg(all(target_os="android",feature="whisper-vulkan"))]
+#[no_mangle]
+pub extern "system" fn Java_com_convertit_asr_NativeSmoke_vulkanDeviceCount(_env:jni::JNIEnv,_class:jni::objects::JClass)->jni::sys::jint{vulkan_device_count() as i32}

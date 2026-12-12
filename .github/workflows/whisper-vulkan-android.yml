@@ -1,0 +1,47 @@
+name: Whisper Vulkan Android ARM64
+on:
+  push:
+    paths:
+      - '.github/workflows/whisper-vulkan-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install tools
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          sudo apt-get update
+          sudo apt-get install -y glslc libvulkan-dev
+      - name: Build pinned Whisper Vulkan
+        run: |
+          git clone https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
+          git -C "$RUNNER_TEMP/whisper" checkout --detach a8d002cfd879315632a579e73f0148d06959de36
+          cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_VULKAN=ON -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)"
+          cmake --build "$RUNNER_TEMP/build" --parallel 2
+          cmake --install "$RUNNER_TEMP/build"
+          test -f "$RUNNER_TEMP/prefix/lib/libggml-vulkan.a"
+          echo "WHISPER_PREFIX=$RUNNER_TEMP/prefix" >> "$GITHUB_ENV"
+      - name: Cross compile Vulkan bridge
+        working-directory: native/audio-core
+        run: |
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a --platform 24 build --release --features whisper-vulkan
+      - name: Verify retained Vulkan dependency and ELF alignment
+        run: |
+          core=native/audio-core/target/aarch64-linux-android/release/libconvertit_audio_core.so
+          readelf -h "$core" | grep AArch64
+          readelf -d "$core" > "$RUNNER_TEMP/needed"
+          grep -F '[libvulkan.so]' "$RUNNER_TEMP/needed"
+          readelf -lW "$core"
+          python3 - "$core" <<'PY'
+          import sys, subprocess
+          loads=[l.split() for l in subprocess.check_output(["readelf","-lW",sys.argv[1]],text=True).splitlines() if l.strip().startswith("LOAD ")]
+          assert loads and all(int(l[-1],16)>=16384 and (int(l[2],16)-int(l[1],16))%16384==0 for l in loads)
+          PY
