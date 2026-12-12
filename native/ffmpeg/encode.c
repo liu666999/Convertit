@@ -194,3 +194,29 @@ int convertit_flac_capability(int rate, uint64_t mask, int bits, int compression
     avcodec_free_context(&ctx);
     return ret;
 }
+
+/* Validate the same encoder settings used by the legacy compressed output path. */
+int convertit_lossy_capability(int format, int rate, int channels, int bitrate) {
+    if (rate < 8000 || rate > 192000 || channels < 1 || channels > 2 ||
+        bitrate <= 0 || bitrate > 1000000) return AVERROR(EINVAL);
+    enum AVCodecID id;
+    switch (format) {
+        case 1: case 2: id = AV_CODEC_ID_AAC; break;
+        case 3: id = AV_CODEC_ID_VORBIS; break;
+        case 4: id = AV_CODEC_ID_OPUS; break;
+        default: return AVERROR(EINVAL);
+    }
+    const AVCodec *codec = avcodec_find_encoder(id);
+    if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    if (!ctx) return AVERROR(ENOMEM);
+    ctx->sample_rate = rate;
+    ctx->time_base = (AVRational){1,rate};
+    ctx->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
+    ctx->bit_rate = bitrate;
+    av_channel_layout_default(&ctx->ch_layout,channels);
+    if (format == 2) ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    int ret = avcodec_open2(ctx,codec,NULL);
+    avcodec_free_context(&ctx);
+    return ret;
+}
