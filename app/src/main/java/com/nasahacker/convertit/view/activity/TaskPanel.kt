@@ -14,6 +14,7 @@ import com.nasahacker.convertit.nativecore.TaskCenter
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("任务中心", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = { TaskCenter.cancelAll() }, enabled = jobs.any { !it.finished }) { Text("全部取消") }
             TextButton(onClick = { TaskCenter.clearFinished() }) { Text("清除已结束") }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -23,6 +24,8 @@ import com.nasahacker.convertit.nativecore.TaskCenter
                         Text(job.kind + " · " + job.title)
                         Text(job.status)
                         if (!job.finished) TextButton(onClick = { TaskCenter.cancel(job.id) }) { Text("取消") }
+                        if (job.finished) TextButton(onClick = { TaskCenter.remove(job.id) }) { Text("删除记录") }
+                        if (job.output?.format != null) Text("识别结果已保存，可在语音识别页面查看")
                         if (job.output?.format == null) job.output?.let { Text(it.value) }
                     }
                 }

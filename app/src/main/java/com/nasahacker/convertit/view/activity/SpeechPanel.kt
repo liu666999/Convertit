@@ -34,7 +34,9 @@ internal fun SpeechPanel() {
     var status by remember { mutableStateOf("") }
     val jobs by TaskCenter.jobs.collectAsState()
     val task = jobs.lastOrNull { it.kind == "识别" && !it.finished }
-    val latest = jobs.lastOrNull { it.kind == "识别" && it.output?.format != null }
+    val transcripts = jobs.filter { it.kind == "识别" && it.output?.format != null }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val latest = transcripts.firstOrNull { it.id == selectedId } ?: transcripts.lastOrNull()
     var exporting by remember { mutableStateOf(false) }
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
     val busy = task != null || exporting
@@ -45,7 +47,15 @@ internal fun SpeechPanel() {
         }
         modelId = models.firstOrNull().orEmpty()
     }
-    LaunchedEffect(latest?.id) { latest?.output?.let { result = it.value; resultFormat = it.format!! } }
+    LaunchedEffect(latest?.id) {
+        result = ""
+        latest?.let { job ->
+            try {
+                result = withContext(Dispatchers.IO) { TaskCenter.readTranscript(job.id) }
+                resultFormat = job.output!!.format!!
+            } catch (e: Exception) { status = e.message ?: "读取失败" }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) source = it }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -88,7 +98,12 @@ internal fun SpeechPanel() {
             OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
         }
         Text(task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() })
+        if (transcripts.isNotEmpty()) Choice("历史结果", transcripts.map { it.id }, latest?.id.orEmpty(), !busy) { selectedId = it }
         OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)
+        OutlinedButton(enabled = !busy && latest != null, onClick = {
+            val id = latest!!.id; val snapshot = result
+            scope.launch { try { withContext(Dispatchers.IO) { TaskCenter.saveTranscript(id,snapshot) }; status = "已保存修改" } catch (e: Exception) { status = e.message ?: "保存失败" } }
+        }) { Text("保存修改") }
         Button(enabled = !busy && result.isNotBlank(), onClick = { folder.launch(null) }) { Text("导出 " + resultFormat.name) }
     }
 }

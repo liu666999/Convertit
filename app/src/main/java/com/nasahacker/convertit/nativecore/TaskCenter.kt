@@ -1,57 +1,90 @@
 package com.nasahacker.convertit.nativecore
 
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.AtomicFile
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Process-scoped sequential worker; independent of Activity and Compose lifecycle. */
+/** Process-scoped FIFO worker. Transcript payloads live in private files, not preferences. */
 object TaskCenter {
-    data class Output(val value: String, val format: SpeechCore.Format? = null)
+    data class Output(val value: String, val format: SpeechCore.Format? = null, val stored: Boolean = false)
     data class Job(val id: String, val kind: String, val title: String,
         val status: String = "等待", val finished: Boolean = false, val output: Output? = null)
+    private data class Pending(val id: String, val stopped: AtomicBoolean, val work: ((String) -> Unit) -> Output)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = kotlinx.coroutines.sync.Mutex()
+    private val queue = Channel<Pending>(Channel.UNLIMITED)
     private val state = MutableStateFlow<List<Job>>(emptyList())
     val jobs = state.asStateFlow()
-    private var appContext: android.content.Context? = null
-    private var store: android.content.SharedPreferences? = null
+    private var appContext: Context? = null
+    private var store: SharedPreferences? = null
     private val controls = mutableMapOf<String, () -> Unit>()
-    @Synchronized fun initialize(context: android.content.Context) {
+    init { scope.launch { for (pending in queue) execute(pending) } }
+
+    private fun directory(): File = File(checkNotNull(appContext).filesDir, "task-transcripts").apply {
+        check(isDirectory || mkdirs() || isDirectory)
+    }
+    private fun transcript(id: String): File {
+        require(runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false))
+        return File(directory(), "$id.txt")
+    }
+    private fun write(id: String, text: String) {
+        val atomic = AtomicFile(transcript(id))
+        val stream = atomic.startWrite()
+        try { stream.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
+        catch (e: Exception) { atomic.failWrite(stream); throw e }
+    }
+    private fun stored(id: String, output: Output): Output {
+        if (output.format == null || output.stored) return output
+        write(id, output.value)
+        return output.copy(value = "", stored = true)
+    }
+    @Synchronized fun initialize(context: Context) {
         if (store != null) return
         appContext = context.applicationContext
-        store = context.applicationContext.getSharedPreferences("task-history", android.content.Context.MODE_PRIVATE)
-        val saved = store?.getString("jobs", "[]") ?: "[]"
-        val restored = runCatching {
-            val array = org.json.JSONArray(saved)
-            (0 until array.length()).map { i ->
+        store = context.applicationContext.getSharedPreferences("task-history", Context.MODE_PRIVATE)
+        val array = runCatching { JSONArray(store?.getString("jobs", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val restored = (0 until array.length()).mapNotNull { i ->
+            runCatching {
                 val item = array.getJSONObject(i)
-                val output = if (item.has("value")) Output(item.getString("value"),
-                    item.optString("format").takeIf { it.isNotEmpty() }?.let { SpeechCore.Format.valueOf(it) }) else null
-                Job(item.getString("id"), item.getString("kind"), item.getString("title"),
-                    if (item.optBoolean("finished")) item.getString("status") else "进程终止，任务中断",
-                    true, output)
-            }
-        }.getOrDefault(emptyList())
-        state.value = restored + state.value
+                val id = item.getString("id")
+                val format = item.optString("format").takeIf { it.isNotEmpty() }?.let { SpeechCore.Format.valueOf(it) }
+                val output = if (item.optBoolean("stored") && format != null && transcript(id).isFile) Output("",format,true)
+                    else if (item.has("value") && !item.optBoolean("stored")) stored(id,Output(item.getString("value"),format)) else null
+                Job(id,item.getString("kind"),item.getString("title"),
+                    if (item.optBoolean("finished")) item.getString("status") else "进程终止，任务中断",true,output)
+            }.getOrNull()
+        }
+        state.value = restored
         persist()
     }
     private fun persist() {
-        val array = org.json.JSONArray()
-        state.value.takeLast(100).forEach { job ->
-            val item = org.json.JSONObject().put("id",job.id).put("kind",job.kind)
+        // Keep every pending task and the newest 100 finished tasks.
+        val all = state.value
+        val keep = all.filter { it.finished }.takeLast(100).map { it.id }.toSet()
+        val retained = all.filter { !it.finished || it.id in keep }
+        val array = JSONArray()
+        retained.forEach { job ->
+            val item = JSONObject().put("id",job.id).put("kind",job.kind)
                 .put("title",job.title).put("status",job.status).put("finished",job.finished)
             job.output?.let {
-                // Bound preference size; large transcripts remain available in the current process.
-                if (it.value.length <= 65536) {
-                    item.put("value",it.value)
-                    it.format?.let { f -> item.put("format",f.name) }
-                }
+                if (it.stored) item.put("stored",true) else item.put("value",it.value)
+                it.format?.let { f -> item.put("format",f.name) }
             }
             array.put(item)
         }
         store?.edit()?.putString("jobs",array.toString())?.apply()
+        state.value = retained
+        all.filter { it.finished && it.id !in keep && it.output?.stored == true }.forEach {
+            runCatching { AtomicFile(transcript(it.id)).delete() }
+        }
     }
     @Synchronized private fun update(id: String, transform: (Job) -> Job) {
         state.value = state.value.map { if (it.id == id) transform(it) else it }
@@ -59,33 +92,54 @@ object TaskCenter {
     }
     @Synchronized fun submit(kind: String, title: String, cancel: () -> Unit,
         work: ((String) -> Unit) -> Output): String {
+        checkNotNull(appContext)
         val id = UUID.randomUUID().toString()
         val stopped = AtomicBoolean(false)
         controls[id] = { stopped.set(true); cancel() }
         state.value = state.value + Job(id,kind,title)
         persist()
-        appContext?.let { com.nasahacker.convertit.service.AudioTaskService.ensureRunning(it) }
-        scope.launch {
-            mutex.lock()
-            try {
-                if (stopped.get()) {
-                    update(id) { it.copy(status = "已取消", finished = true) }
-                } else {
-                    update(id) { it.copy(status = "运行中") }
-                    val output = work { message -> update(id) { it.copy(status = message) } }
-                    update(id) { it.copy(status = "已完成", finished = true, output = output) }
-                }
-            } catch (e: Exception) {
-                update(id) { it.copy(status = if (stopped.get()) "已取消" else e.message ?: "失败", finished = true) }
-            } catch (e: LinkageError) {
-                update(id) { it.copy(status = "原生库不可用", finished = true) }
-            } finally {
-                synchronized(this@TaskCenter) { controls.remove(id) }
-                mutex.unlock()
-            }
-        }
+        val foreground = com.nasahacker.convertit.service.AudioTaskService.ensureRunning(checkNotNull(appContext))
+        if (!foreground) update(id) { it.copy(status = "等待（前台服务未启动）") }
+        check(queue.trySend(Pending(id,stopped,work)).isSuccess)
         return id
     }
+    private fun execute(p: Pending) {
+        try {
+            if (p.stopped.get()) update(p.id) { it.copy(status = "已取消", finished = true) }
+            else {
+                update(p.id) { it.copy(status = "运行中") }
+                val output = stored(p.id,p.work { message -> update(p.id) { it.copy(status = message) } })
+                update(p.id) { it.copy(status = "已完成", finished = true, output = output) }
+            }
+        } catch (e: Exception) {
+            update(p.id) { it.copy(status = if (p.stopped.get()) "已取消" else e.message ?: "失败", finished = true) }
+        } catch (e: LinkageError) {
+            update(p.id) { it.copy(status = "原生库不可用", finished = true) }
+        } finally { synchronized(this) { controls.remove(p.id) } }
+    }
+    @Synchronized fun readTranscript(id: String): String {
+        val output = state.value.firstOrNull { it.id == id }?.output ?: error("结果已删除")
+        require(output.format != null)
+        return if (output.stored) AtomicFile(transcript(id)).readFully().toString(Charsets.UTF_8) else output.value
+    }
+    @Synchronized fun saveTranscript(id: String, text: String) {
+        val output = state.value.firstOrNull { it.id == id }?.output ?: error("结果已删除")
+        require(output.format != null)
+        write(id,text)
+        update(id) { it.copy(output = output.copy(value = "",stored = true)) }
+    }
     @Synchronized fun cancel(id: String) { controls[id]?.invoke() }
-    @Synchronized fun clearFinished() { state.value = state.value.filterNot { it.finished }; persist() }
+    @Synchronized fun cancelAll() { controls.values.toList().forEach { it() } }
+    @Synchronized fun remove(id: String) {
+        val job = state.value.firstOrNull { it.id == id && it.finished } ?: return
+        state.value = state.value.filterNot { it.id == id }
+        persist()
+        if (job.output?.stored == true) runCatching { AtomicFile(transcript(id)).delete() }
+    }
+    @Synchronized fun clearFinished() {
+        val finished = state.value.filter { it.finished }
+        state.value = state.value.filterNot { it.finished }
+        persist()
+        finished.filter { it.output?.stored == true }.forEach { runCatching { AtomicFile(transcript(it.id)).delete() } }
+    }
 }

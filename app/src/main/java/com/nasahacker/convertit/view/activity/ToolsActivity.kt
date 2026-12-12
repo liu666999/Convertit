@@ -2,6 +2,9 @@ package com.nasahacker.convertit.view.activity
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,6 +28,10 @@ class ToolsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TaskCenter.initialize(applicationContext)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("notification_requested",false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notification_requested",true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),4201)
+        }
         setContent {
             MaterialTheme(colorScheme = when {
                 android.os.Build.VERSION.SDK_INT >= 31 && isSystemInDarkTheme() -> dynamicDarkColorScheme(this@ToolsActivity)
@@ -38,7 +45,7 @@ class ToolsActivity : ComponentActivity() {
     }
 
     @Composable private fun Tools() {
-        var page by remember { mutableStateOf(0) }
+        var page by remember { mutableStateOf(3) }
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Text("ConvertIt", style = MaterialTheme.typography.headlineMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -69,7 +76,7 @@ class ToolsActivity : ComponentActivity() {
         var metadata by remember { mutableStateOf(false) }
         var covers by remember { mutableStateOf(false) }
         var advanced by remember { mutableStateOf(false) }
-        val valid = (!converting || mp3Mode != AudioCore.Mp3Mode.VBR || vbr.toIntOrNull() in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
+        val valid = (!converting || mp3Mode != AudioCore.Mp3Mode.VBR || (vbr.toIntOrNull() ?: -1) in 0..9) && ((converting && rate == "0") || (rate.toIntOrNull() ?: 0) in 8000..768000) &&
             ((converting && channels == "0") || (channels.toIntOrNull() ?: 0) in 1..8) &&
             (depth.toIntOrNull() in listOf(16,24,32,132,164) || (converting && depth == "0" && format in listOf(AudioCore.MergeFormat.WAV,AudioCore.MergeFormat.FLAC))) &&
             (gap.toIntOrNull() ?: -1) in 0..60000 &&
