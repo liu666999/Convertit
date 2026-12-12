@@ -39,8 +39,9 @@ class ToolsActivity : ComponentActivity() {
                 TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("转换") }
                 TextButton(onClick = { page = 0 }) { Text("拼接") }
                 TextButton(onClick = { page = 1 }) { Text("语音识别") }
+                TextButton(onClick = { page = 2 }) { Text("任务") }
             }
-            if (page == 0) MergePanel() else SpeechPanel()
+            when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); else -> TaskPanel() }
         }
     }
 
@@ -65,10 +66,11 @@ class ToolsActivity : ComponentActivity() {
             (format != AudioCore.MergeFormat.FLAC || depth.toIntOrNull() in listOf(16,24,32)) &&
             (format in listOf(AudioCore.MergeFormat.WAV, AudioCore.MergeFormat.FLAC) || (channels.toIntOrNull() ?: 0) <= 2)
         var status by remember { mutableStateOf("") }
-        var task by remember { mutableStateOf<MergeTask?>(null) }
+        val jobs by TaskCenter.jobs.collectAsState()
+        val task = jobs.lastOrNull { it.kind == "拼接" && !it.finished }
         var destination by remember { mutableStateOf<Uri?>(null) }
         val scope = rememberCoroutineScope()
-        DisposableEffect(Unit) { onDispose { task?.cancel() } }
+
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { sources.addAll(it) }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { destination = it }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -107,23 +109,16 @@ class ToolsActivity : ComponentActivity() {
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
             OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
-            Text(status)
+            Text(task?.status ?: jobs.lastOrNull { it.kind == "拼接" }?.status.orEmpty())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = task == null && sources.size >= 2 && name.isNotBlank() && valid, onClick = {
                     val job = MergeTask(this@ToolsActivity, MergeRequest(sources.toList(), name, format, rate.toInt(), channels.toInt(), depth.toInt(), gap.toInt(), bitrate.toInt(), compression.toInt(), destination))
-                    task = job
-                    scope.launch {
-                        try {
-                            val uri = withContext(Dispatchers.IO) {
-                                job.run { p -> runOnUiThread { status = p.phase.name + (p.percent?.let { " $it%" } ?: "") } }
-                            }
-                            status = "已导出：$uri"
-                        } catch (e: Exception) { status = e.message ?: "处理失败" }
-                        catch (e: UnsatisfiedLinkError) { status = "原生库尚未打包" }
-                        finally { task = null }
+                    TaskCenter.submit("拼接", name, job::cancel) { report ->
+                        val uri = job.run { p -> report(p.phase.name + (p.percent?.let { " $it%" } ?: "")) }
+                        TaskCenter.Output(uri.toString())
                     }
                 }) { Text("开始拼接") }
-                OutlinedButton(enabled = task != null, onClick = { task?.cancel() }) { Text("取消") }
+                OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
             }
         }
     }

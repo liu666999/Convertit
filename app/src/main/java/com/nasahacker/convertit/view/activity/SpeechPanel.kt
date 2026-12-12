@@ -29,7 +29,9 @@ internal fun SpeechPanel() {
     var threads by remember { mutableStateOf("4") }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
-    var task by remember { mutableStateOf<SpeechTask?>(null) }
+    val jobs by TaskCenter.jobs.collectAsState()
+    val task = jobs.lastOrNull { it.kind == "识别" && !it.finished }
+    val latest = jobs.lastOrNull { it.kind == "识别" && it.output?.format != null }
     var exporting by remember { mutableStateOf(false) }
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
     val busy = task != null || exporting
@@ -40,7 +42,7 @@ internal fun SpeechPanel() {
         }
         modelId = models.firstOrNull().orEmpty()
     }
-    DisposableEffect(Unit) { onDispose { task?.cancel() } }
+    LaunchedEffect(latest?.id) { latest?.output?.let { result = it.value; resultFormat = it.format!! } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) source = it }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -73,22 +75,14 @@ internal fun SpeechPanel() {
             Button(enabled = !busy && source != null && modelId.isNotBlank() && (threads.toIntOrNull() ?: 0) in 1..64, onClick = {
                 val job = SpeechTask(context, SpeechRequest(source!!, modelId, engine, language, threads.toInt(), format))
                 val selectedFormat = format
-                task = job
-                scope.launch {
-                    try {
-                        result = withContext(Dispatchers.IO) {
-                            job.run { p -> scope.launch { status = p.phase.name + " " + p.processedMs / 1000 + "s" } }
-                        }
-                        resultFormat = selectedFormat
-                        status = "识别完成"
-                    } catch (e: Exception) { status = e.message ?: "识别失败" }
-                    catch (e: UnsatisfiedLinkError) { status = "语音识别原生库尚未打包" }
-                    finally { task = null }
+                TaskCenter.submit("识别", modelId, job::cancel) { report ->
+                    val text = job.run { p -> report(p.phase.name + " " + p.processedMs / 1000 + "s") }
+                    TaskCenter.Output(text, selectedFormat)
                 }
             }) { Text("开始识别") }
-            OutlinedButton(enabled = task != null, onClick = { task?.cancel() }) { Text("取消") }
+            OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
         }
-        Text(status)
+        Text(task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() })
         OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)
         Button(enabled = !busy && result.isNotBlank(), onClick = { folder.launch(null) }) { Text("导出 " + resultFormat.name) }
     }
