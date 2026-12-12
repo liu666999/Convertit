@@ -2,6 +2,21 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-env-changed=SILK_SDK_DIR");
     println!("cargo:rerun-if-changed=silk_bridge.c");
+    println!("cargo:rerun-if-env-changed=FFMPEG_PREFIX");
+    if env::var_os("CARGO_FEATURE_FFMPEG").is_some() {
+        let prefix = PathBuf::from(env::var_os("FFMPEG_PREFIX").expect("Set FFMPEG_PREFIX to target-specific installed libraries"));
+        println!("cargo:rerun-if-changed=../ffmpeg/probe.c");
+        cc::Build::new().include(prefix.join("include")).file("../ffmpeg/probe.c").compile("convertit_ffmpeg_probe");
+        println!("cargo:rustc-link-search=native={}", prefix.join("lib").display());
+        for lib in ["avformat", "avcodec", "swresample", "avutil", "mp3lame"] {
+            println!("cargo:rustc-link-lib=static={lib}");
+        }
+        println!("cargo:rustc-link-lib=m");
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+            println!("cargo:rustc-link-lib=log");
+            println!("cargo:rustc-link-lib=z");
+        }
+    }
     if env::var_os("CARGO_FEATURE_SILK").is_none() { return; }
     let root = PathBuf::from(env::var_os("SILK_SDK_DIR").expect("Set SILK_SDK_DIR to the pinned SDK silk directory"));
     let mut build = cc::Build::new();
