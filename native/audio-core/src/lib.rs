@@ -89,10 +89,11 @@ pub mod transcription;
 
 #[cfg(all(target_os="android",feature="ffmpeg"))]
 #[no_mangle]
-pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateWavNative(
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,
     inputs:jni::objects::JObjectArray,output:jni::objects::JString,
     rate:jni::sys::jint,channels:jni::sys::jint,depth:jni::sys::jint,gap_ms:jni::sys::jint,
+    format:jni::sys::jint,bitrate:jni::sys::jint,compression:jni::sys::jint,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use ffmpeg::*;
@@ -111,7 +112,16 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_AudioCore_concat
         let output:String=env.get_string(&output).map_err(|e|e.to_string())?.into();
         let depth=match depth{16=>WavDepth::I16,24=>WavDepth::I24,32=>WavDepth::I32,132=>WavDepth::F32,164=>WavDepth::F64,_=>return Err("Invalid WAV depth".into())};
         let layout=ChannelLayout::standard(channels as u32).ok_or("Invalid channel layout")?;
-        let target=ConversionTarget::Wav(PrecisionWavOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),quality:ResampleQuality::Standard,dither:Dither::Auto});
+        let quality=ResampleQuality::Standard;
+        let dither=Dither::Auto{seed:0x123456789abcdef};
+        if !(1..=1000).contains(&bitrate)||!(0..=8).contains(&compression){return Err("Invalid encoder options".into());}
+        let target=match format{
+            0=>ConversionTarget::Wav(PrecisionWavOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),quality,dither}),
+            1=>ConversionTarget::Flac(FlacOptions{sample_rate:Some(rate as u32),layout:Some(layout),depth:Some(depth),compression:compression as u8,quality,dither}),
+            2=>ConversionTarget::Mp3{rate:rate as u32,channels:channels as u32,control:Mp3RateControl::Cbr(bitrate as u32),quality},
+            3..=6=>ConversionTarget::Lossy{options:LossyOptions{format:match format{3=>OutputFormat::Aac,4=>OutputFormat::M4a,5=>OutputFormat::Ogg,_=>OutputFormat::Opus},sample_rate:rate as u32,channels:channels as u32,bitrate_kbps:bitrate as u32,quality},control:RateControl::TargetBitrate(bitrate as u32)},
+            _=>return Err("Invalid output format".into()),
+        };
         let refs:Vec<&str>=paths.iter().map(String::as_str).collect();
         let shared=std::cell::RefCell::new(&mut env);
         let (path,_)=ConcatenationEngine::concatenate_with_progress(&refs,std::path::Path::new(&output),target,(rate as u64)*(gap_ms as u64)/1000,

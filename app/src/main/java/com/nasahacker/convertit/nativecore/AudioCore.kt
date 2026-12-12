@@ -29,23 +29,29 @@ object AudioCore {
         fun onProgress(percent: Int)
     }
 
-    @JvmStatic private external fun concatenateWavNative(
+    enum class MergeFormat(val nativeId: Int) { WAV(0), FLAC(1), MP3(2), AAC(3), M4A(4), OGG(5), OPUS(6) }
+
+    @JvmStatic private external fun concatenateNative(
         inputs: Array<String>, output: String, rate: Int, channels: Int,
-        depth: Int, gapMs: Int, callback: ConcatenationCallback
+        depth: Int, gapMs: Int, format: Int, bitrate: Int, compression: Int, callback: ConcatenationCallback
     ): String
 
     /** Blocking operation: invoke on a worker thread. Returns the actual unique output path. */
-    fun concatenateWav(
+    fun concatenate(
         inputs: List<java.io.File>, output: java.io.File, rate: Int = 48000,
         channels: Int = 2, depth: Int = 24, gapMs: Int = 0,
+        format: MergeFormat = MergeFormat.WAV, bitrate: Int = 192, compression: Int = 5,
         callback: ConcatenationCallback
     ): java.io.File {
         check(loaded) { "Native audio core unavailable" }
         require(inputs.size in 2..1000)
         require(rate in 8000..768000 && channels in 1..8 && gapMs in 0..60000)
         require(depth in setOf(16, 24, 32, 132, 164))
-        return java.io.File(concatenateWavNative(inputs.map { it.absolutePath }.toTypedArray(),
-            output.absolutePath, rate, channels, depth, gapMs, callback))
+        require(bitrate in 1..1000 && compression in 0..8)
+        require(format != MergeFormat.FLAC || depth in setOf(16, 24, 32))
+        require(format in setOf(MergeFormat.WAV, MergeFormat.FLAC) || channels <= 2)
+        return java.io.File(concatenateNative(inputs.map { it.absolutePath }.toTypedArray(),
+            output.absolutePath, rate, channels, depth, gapMs, format.nativeId, bitrate, compression, callback))
     }
 
     fun detect(input: InputStream): Codec {
