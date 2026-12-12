@@ -42,7 +42,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - name: Install required SDK and NDK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0' 'ndk;29.0.14206865'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - name: Build Rust JNI libraries
         run: |
@@ -51,10 +51,5 @@ jobs:
           cargo install cargo-ndk --locked
           cd native/audio-core
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 21 -o ../../app/src/main/jniLibs build --release --features silk
-      - name: Build APK and run tests
-        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - uses: actions/upload-artifact@v5
-        with:
-          name: convertit-debug
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+      - name: Compile Android and run unit tests (SILK-only smoke build, not a distributable APK)
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:compileDebugKotlin

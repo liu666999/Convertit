@@ -86,3 +86,6 @@ Status labels: implemented = source committed, not necessarily tested; verified 
 
 ### Delivery order
 Finish current regression/licensing gates; implement streaming concatenation core and tests; expose through JNI/UI; prototype optional ASR backend and model management; verify device behavior before release. Both new features are planned, not implemented.
+
+## Feature integration checkpoint (2026-12-12)
+Source implementation, not a release certification. Latest code integrates conversion and concatenation, metadata and artwork editing, offline Whisper/SenseVoice, persistent FIFO jobs, model downloads, optional Vulkan and experimental externally supplied QNN, and Material Expressive navigation. Legacy UI conversion now calls Rust; MobileFFmpeg dependency removed. ARM64 unified build is the delivery target; CPU/Vulkan variants remain manual. Android share import and external playback/share of results added. Old Android requires a selected SAF output folder in Compose. Remaining: compile and regression tests, model digest verification against upstream, device inference, English localization, licenses, legacy compatibility and QNN runtime. Do not distribute until verified.

@@ -72,7 +72,7 @@ class ConvertionService : Service() {
             stopSelf()
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     /**
@@ -80,6 +80,7 @@ class ConvertionService : Service() {
      */
     private fun getInitialNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(getString(R.string.converting_audio_files))
             .setContentText(getString(R.string.label_converting_audio))
             .setAutoCancel(false)

@@ -19,9 +19,9 @@ jobs:
           repository: liu666999/silk-v3-decoder
           ref: 80756b1abeaa5e7db8c88db7a929ebc20f8143ca
           path: third-party/silk-sdk
-      - name: Install NDK
+      - name: Install SDK and NDK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;29.0.14206865'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - name: Download versioned sources
         run: |
@@ -110,10 +110,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
       - name: Build debug APK
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug -PconvertitUnifiedArm64=true -PconvertitVulkan=${{ inputs.vulkan }}
+      - name: Verify packaged APK
+        run: |
+          apk=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          test -n "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$apk"
+          python3 native/asr/verify-package.py "$apk"
       - uses: actions/upload-artifact@v4
         with:
           name: convertit-unified-arm64-debug

@@ -10,7 +10,7 @@ enum class AudioFormat(val extension: String) {
 
     companion object {
         fun fromExtension(extension: String?): AudioFormat {
-            return entries.find { it.extension.equals(extension, ignoreCase = true) }
+            return entries.find { it.extension.equals(extension, ignoreCase = true) || it.name.equals(extension, ignoreCase = true) }
                 ?: MP3
         }
     }

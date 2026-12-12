@@ -8,7 +8,7 @@ enum class AudioBitrate(val bitrate: String) {
 
     companion object {
         fun fromBitrate(bitrate: String?): AudioBitrate {
-            return entries.find { it.bitrate.equals(bitrate, ignoreCase = true) }
+            return entries.find { it.bitrate.equals(bitrate, ignoreCase = true) || it.name.equals(bitrate, ignoreCase = true) }
                 ?: BITRATE_128K // Default to BITRATE_128K if no match or null
         }
     }

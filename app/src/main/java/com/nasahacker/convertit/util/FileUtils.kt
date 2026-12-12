@@ -22,8 +22,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.nasahacker.convertit.nativecore.AudioCore
-import com.arthenica.mobileffmpeg.Config
-import com.arthenica.mobileffmpeg.FFmpeg
+import com.nasahacker.convertit.nativecore.ConvertTask
+import com.nasahacker.convertit.nativecore.ConvertRequest
 import com.nasahacker.convertit.R
 import com.nasahacker.convertit.model.AudioBitrate
 import com.nasahacker.convertit.model.AudioCodec
@@ -224,147 +224,44 @@ object FileUtils {
         }
     }
 
+    /** Legacy UI compatibility: route all encoding through the same native task. */
     fun editAudioMetadata(
-        context: Context,
-        inputUri: Uri,                // Accept a single Uri
-        title: String? = null,
-        artist: String? = null,
-        album: String? = null,
-        genre: String? = null,
-        track: String? = null,
-        year: String? = null,
-        coverArtUri: Uri? = null,       // Cover art as Uri
-        onSuccess: (String) -> Unit,    // Success callback with output file path
-        onFailure: (String) -> Unit     // Failure callback with error message
+        context: Context, inputUri: Uri, title: String? = null, artist: String? = null,
+        album: String? = null, genre: String? = null, track: String? = null,
+        year: String? = null, coverArtUri: Uri? = null,
+        onSuccess: (String) -> Unit, onFailure: (String) -> Unit
     ) {
-        // Create a directory named "ConvertIt" inside the device's default Music directory
-        val musicDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            "ConvertIt"
-        )
-        if (!musicDir.exists()) {
-            musicDir.mkdirs() // Create the directory if it doesn't exist
-        }
-
-        // Copy the file to the app's internal storage
-        val inputPath = copyUriToInternalStorage(context, inputUri)
-        if (inputPath == null) {
-            Log.e("AudioMetadataUtil", "Failed to copy file from Uri: $inputUri")
-            onFailure("Failed to copy file from Uri: $inputUri")
-            return
-        }
-
-        // Extract file name and create output path
-        val fileNameWithoutExtension = File(inputPath).nameWithoutExtension
-        val outputFilePath = File(musicDir, "$fileNameWithoutExtension-output.mp3").absolutePath
-
-        // Build the FFmpeg command dynamically based on provided metadata
-        val command = mutableListOf<String>()
-        command.add("-y") // Overwrite output file if it exists
-        command.add("-i")
-        command.add(inputPath)
-
-        // Add cover art if provided
-        coverArtUri?.let {
-            val coverArtPath = copyUriToInternalStorage(context, it)
-            if (coverArtPath != null) {
-                command.add("-i")
-                command.add(coverArtPath)
-                command.add("-map")
-                command.add("0:0")
-                command.add("-map")
-                command.add("1:0")
-                command.add("-disposition:v:0")
-                command.add("attached_pic")
-            }
-        }
-
-        // Add metadata fields only if they are provided
-        if (title != null) command.addAll(listOf("-metadata", "title=\"$title\""))
-        if (artist != null) command.addAll(listOf("-metadata", "artist=\"$artist\""))
-        if (album != null) command.addAll(listOf("-metadata", "album=\"$album\""))
-        if (genre != null) command.addAll(listOf("-metadata", "genre=\"$genre\""))
-        if (track != null) command.addAll(listOf("-metadata", "track=\"$track\""))
-        if (year != null) command.addAll(listOf("-metadata", "date=\"$year\""))
-
-        // Specify the output file path
-        command.add(outputFilePath)
-
         try {
-            // Run the FFmpeg command asynchronously
-            FFmpeg.executeAsync(command.toTypedArray()) { _, returnCode ->
-                if (returnCode == Config.RETURN_CODE_SUCCESS) {
-                    Log.d(
-                        "AudioMetadataUtil",
-                        "Metadata updated successfully, file saved to: $outputFilePath"
-                    )
-                    onSuccess(outputFilePath)
-                } else {
-                    Log.e(
-                        "AudioMetadataUtil",
-                        "Metadata update failed with return code: $returnCode"
-                    )
-                    onFailure("Metadata update failed with return code: $returnCode")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("AudioMetadataUtil", "Exception during metadata update: ${e.message}")
-            onFailure("Exception during metadata update: ${e.message}")
-        }
+            val tags = mapOf("title" to title,"artist" to artist,"album" to album,
+                "genre" to genre,"track" to track,"date" to year).mapNotNull { (key,value) -> value?.let { key to it } }.toMap()
+            val name = safeStem(context,inputUri) + "-output"
+            val request = ConvertRequest(inputUri,name,AudioCore.MergeFormat.MP3,44100,2,24,
+                bitrate = 192,options = AudioCore.ConvertOptions(metadata = true,covers = true,tags = tags),coverUri = coverArtUri)
+            onSuccess(ConvertTask(context,request).run {}.toString())
+        } catch (e: Exception) { onFailure(e.message ?: "Metadata update failed") }
+        catch (_: LinkageError) { onFailure("Native audio core unavailable") }
     }
 
+    private fun safeStem(context: Context, uri: Uri): String =
+        getFileName(context.contentResolver,uri).substringAfterLast('/').substringAfterLast('\\')
+            .substringBeforeLast('.').replace("\u0000","").take(100).ifBlank { "audio" }
 
-    fun convertAudio(
-        context: Context,
-        uris: List<Uri>,                // Accept list of Uris
-        outputFormat: AudioFormat,
+    fun convertAudio(context: Context, uris: List<Uri>, outputFormat: AudioFormat,
         bitrate: AudioBitrate = AudioBitrate.BITRATE_192K,
-        onSuccess: (List<String>) -> Unit,  // Success callback with a list of file paths
-        onFailure: (String) -> Unit         // Failure callback with error message
-    ) {
-        val outputPaths = mutableListOf<String>()
+        onSuccess: (List<String>) -> Unit, onFailure: (String) -> Unit) {
+        val outputs = mutableListOf<String>()
         try {
-            require(uris.isNotEmpty()) { "No input files" }
-            val musicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "ConvertIt")
-            check(musicDir.isDirectory || musicDir.mkdirs()) { "Cannot create output directory" }
+            require(uris.isNotEmpty())
+            val format = AudioCore.MergeFormat.valueOf(outputFormat.name)
             for (uri in uris) {
-                val work = File(context.cacheDir, "convert-" + java.util.UUID.randomUUID())
-                check(work.mkdir()) { "Cannot create temporary directory" }
-                try {
-                    val name = getFileName(context.contentResolver, uri).substringAfterLast('/').substringAfterLast('\\')
-                    val source = File(work, "source")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        source.outputStream().use { input.copyTo(it) }
-                    } ?: error("Cannot open input")
-                    val codec = source.inputStream().use { AudioCore.detect(it) }
-                    val silk = codec == AudioCore.Codec.SILK || codec == AudioCore.Codec.TENCENT_SILK
-                    val input = if (silk) {
-                        File(work, "decoded.wav").also {
-                            val result = AudioCore.decodeSilk(source, it)
-                            check(result == 0) { "SILK decoding failed ($result)" }
-                        }
-                    } else source
-                    val stem = name.substringBeforeLast('.').ifBlank { "audio" }
-                    var output = File(musicDir, stem + outputFormat.extension)
-                    var index = 1
-                    while (output.exists()) {
-                        output = File(musicDir, "$stem-${index++}" + outputFormat.extension)
-                    }
-                    val command = arrayOf("-n", "-i", input.absolutePath, "-map", "0",
-                        "-map_metadata", "0", "-c:a", AudioCodec.fromFormat(outputFormat).codec,
-                        "-b:a", bitrate.bitrate, "-c:v", "copy", output.absolutePath)
-                    val result = FFmpeg.execute(command)
-                    check(result == Config.RETURN_CODE_SUCCESS) { "FFmpeg conversion failed ($result)" }
-                    outputPaths.add(output.absolutePath)
-                } finally {
-                    work.deleteRecursively()
-                }
+                val request = ConvertRequest(uri,safeStem(context,uri),format,
+                    if (format == AudioCore.MergeFormat.MP3) 44100 else 48000,2,24,
+                    bitrate = bitrate.bitrate.removeSuffix("k").toInt())
+                outputs.add(ConvertTask(context,request).run {}.toString())
             }
-        } catch (e: Exception) {
-            onFailure(e.message ?: "Conversion failed")
-            return
-        }
-        onSuccess(outputPaths)
+        } catch (e: Exception) { onFailure(e.message ?: "Conversion failed"); return }
+        catch (_: LinkageError) { onFailure("Native audio core unavailable"); return }
+        onSuccess(outputs)
     }
 
     fun handleNotificationPermission(activity: Activity) {

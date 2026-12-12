@@ -37,9 +37,21 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 class ToolsActivity : ComponentActivity() {
+    private var sharedUris by mutableStateOf(emptyList<Uri>())
+    private fun acceptShared(intent: Intent?) {
+        if (intent?.action !in listOf(Intent.ACTION_SEND,Intent.ACTION_SEND_MULTIPLE)) return
+        val incoming = mutableListOf<Uri>()
+        @Suppress("DEPRECATION")
+        if (intent?.action == Intent.ACTION_SEND) intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { incoming.add(it) }
+        else intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { incoming.addAll(it) }
+        intent?.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { incoming.add(it) } }
+        sharedUris = incoming.filter { it.scheme == "content" }.distinct().take(1000)
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); acceptShared(intent) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) acceptShared(intent)
         TaskCenter.initialize(applicationContext)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("notification_requested",false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("notification_requested",true).apply()
@@ -68,6 +80,7 @@ class ToolsActivity : ComponentActivity() {
         var page by rememberSaveable { mutableStateOf(3) }
         var settings by rememberSaveable { mutableStateOf(false) }
         val holder = rememberSaveableStateHolder()
+        LaunchedEffect(sharedUris) { if (sharedUris.isNotEmpty()) page = 3 }
         val jobs by TaskCenter.jobs.collectAsState()
         val pending = jobs.count { !it.finished }
         val tabs = listOf(Destination(3,"转换",Icons.Default.Refresh),Destination(0,"拼接",Icons.Default.List),
@@ -103,6 +116,12 @@ class ToolsActivity : ComponentActivity() {
         val sources = rememberSaveable(saver = listSaver<SnapshotStateList<Uri>,String>(
             save = { list -> list.take(1000).map { it.toString() } },
             restore = { list -> list.map { Uri.parse(it) }.toMutableStateList() })) { mutableStateListOf<Uri>() }
+        LaunchedEffect(sharedUris) {
+            if (converting && sharedUris.isNotEmpty()) {
+                sharedUris.forEach { if (sources.size < 1000 && it !in sources) sources.add(it) }
+                sharedUris = emptyList()
+            }
+        }
         var format by rememberSaveable { mutableStateOf(AudioCore.MergeFormat.WAV) }
         var expanded by remember { mutableStateOf(false) }
         var name by rememberSaveable { mutableStateOf(if (converting) "converted" else "merged") }
@@ -149,12 +168,13 @@ class ToolsActivity : ComponentActivity() {
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { uri -> runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; if (sources.size < 1000 && uri !in sources) sources.add(uri) } }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }; destination = uri }
         Column(Modifier.fillMaxSize(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (converting) TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("旧版转换") }
+            if (converting) TextButton(onClick = { startActivity(Intent(this@ToolsActivity, AboutActivity::class.java)) }) { Text("关于 / 开源信息") }
             Button(onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }, enabled = task == null) { Text("添加音频") }
             LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(sources) { index, uri ->
                     Row {
                         Text(uri.lastPathSegment ?: uri.toString(), Modifier.weight(1f), maxLines = 2)
+                        TextButton(onClick = { runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"audio/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }.onFailure { info = "没有可用的音频播放器" } }) { Text("播放") }
                         TextButton(enabled = !inspecting, onClick = {
                             inspecting = true
                             scope.launch {
@@ -230,10 +250,11 @@ class ToolsActivity : ComponentActivity() {
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
             OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
+            if (Build.VERSION.SDK_INT < 29 && destination == null) Text("当前系统需要先选择导出目录")
             if (task != null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             Text(task?.status ?: jobs.lastOrNull { it.kind == kind }?.status.orEmpty())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = task == null && sources.size >= (if (converting) 1 else 2) && name.isNotBlank() && valid, onClick = {
+                Button(enabled = task == null && sources.size >= (if (converting) 1 else 2) && name.isNotBlank() && valid && (Build.VERSION.SDK_INT >= 29 || destination != null), onClick = {
                     if (converting) {
                         sources.toList().forEachIndexed { index, uri ->
                             val outputName = if (sources.size == 1) name else "$name-${index+1}"

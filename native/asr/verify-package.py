@@ -1,6 +1,18 @@
 """Check native staging before packaging; no inference is performed."""
-import pathlib, re, subprocess, sys
+import pathlib, re, subprocess, sys, tempfile, zipfile
 root = pathlib.Path(sys.argv[1])
+_temp = None
+if root.is_file():
+    _temp = tempfile.TemporaryDirectory()
+    with zipfile.ZipFile(root) as apk:
+        entries = [n for n in apk.namelist() if n.startswith('lib/') and n.endswith('.so')]
+        if not entries or any(n.split('/')[1] != 'arm64-v8a' for n in entries):
+            raise SystemExit('Expected ARM64-only APK native libraries')
+        for n in entries:
+            dest = pathlib.Path(_temp.name) / pathlib.PurePosixPath(n).name
+            if dest.exists(): raise SystemExit('Duplicate library: '+n)
+            dest.write_bytes(apk.read(n))
+    root = pathlib.Path(_temp.name)
 libs = {p.name: p for p in root.glob("*.so")}
 core = libs["libconvertit_audio_core.so"]
 system = {"libc.so","libm.so","libdl.so","liblog.so","libandroid.so","libz.so","libatomic.so","libstdc++.so","libjnigraphics.so","libOpenSLES.so","libEGL.so","libGLESv2.so","libGLESv3.so","libvulkan.so","libmediandk.so"}
@@ -16,7 +28,7 @@ for name, path in libs.items():
     if missing:
         raise SystemExit(f"{name}: missing dependencies {missing}")
 symbols = subprocess.check_output(["readelf","-Ws",str(core)],text=True)
-for symbol in ["Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative","Java_com_nasahacker_convertit_nativecore_AudioCore_decodeSilkNative","Java_com_nasahacker_convertit_nativecore_AudioCore_convertNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_capabilitiesNative"]:
+for symbol in ["Java_com_nasahacker_convertit_nativecore_AudioCore_concatenateNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative","Java_com_nasahacker_convertit_nativecore_AudioCore_decodeSilkNative","Java_com_nasahacker_convertit_nativecore_AudioCore_convertNative","Java_com_nasahacker_convertit_nativecore_SpeechCore_capabilitiesNative","Java_com_nasahacker_convertit_nativecore_AudioCore_inspectNative","Java_com_nasahacker_convertit_nativecore_AudioCore_detectHeader"]:
     if symbol not in symbols:
         raise SystemExit(f"Missing JNI symbol: {symbol}")
 print("Unified native staging verified")

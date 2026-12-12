@@ -22,10 +22,12 @@ class ConvertItApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        com.nasahacker.convertit.nativecore.AudioCache.initialize(this)
+        com.nasahacker.convertit.nativecore.TaskCenter.initialize(this)
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = NotificationManagerCompat.from(this)
             val channel = NotificationChannel(
                 CHANNEL_ID,

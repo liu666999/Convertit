@@ -35,13 +35,19 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
         </activity>
 
         <service android:name=".service.AudioTaskService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service
-            android:foregroundServiceType="shortService"
+            android:foregroundServiceType="dataSync"
             android:name=".service.ConvertionService"
-            android:exported="true" />
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

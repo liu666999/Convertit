@@ -10,7 +10,6 @@ lifecycleViewmodelKtx = "2.8.6"
 material = "1.12.0"
 activity = "1.9.3"
 constraintlayout = "2.1.4"
-mobileFfmpegFullGpl = "4.4.LTS"
 nasacircleimageview = "1.0.0"
 navigationFragmentKtx = "2.8.3"
 
@@ -27,7 +26,6 @@ androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 androidx-activity = { group = "androidx.activity", name = "activity", version.ref = "activity" }
 androidx-constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "constraintlayout" }
-mobile-ffmpeg-full-gpl = { module = "com.arthenica:mobile-ffmpeg-full-gpl", version.ref = "mobileFfmpegFullGpl" }
 nasacircleimageview = { module = "com.github.CodeWithTamim:NasaCircleImageView", version.ref = "nasacircleimageview" }
 
 [plugins]
