@@ -370,7 +370,28 @@ fn precision_header(rate: u32, channels: u32, depth: WavDepth, size: u64) -> Vec
     h
 }
 pub fn encode_precision_wav(input: &str, output: &std::path::Path, rate: u32,
-    channels: u32, depth: WavDepth, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    channels: u32, depth: WavDepth, keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    encode_precision_wav_dither(input, output, rate, channels, depth, Dither::Off, keep_going)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dither { Off, Tpdf { seed: u64 } }
+
+struct Noise(u64);
+impl Noise {
+    fn uniform(&mut self) -> f64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        ((self.0.wrapping_mul(2685821657736338717) >> 11) as f64) / 9007199254740992.0
+    }
+    fn tpdf(&mut self, bits: u16) -> f64 {
+        (self.uniform() - self.uniform()) / ((1u64 << (bits - 1)) as f64)
+    }
+}
+
+pub fn encode_precision_wav_dither(input: &str, output: &std::path::Path, rate: u32,
+    channels: u32, depth: WavDepth, dither: Dither, mut keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
     use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
     if !(8000..=768000).contains(&rate) || !(1..=2).contains(&channels) {
         return Err(WavError::InvalidArgument);
@@ -382,11 +403,15 @@ pub fn encode_precision_wav(input: &str, output: &std::path::Path, rate: u32,
         let mut size = 0u64;
         let mut error = None;
         let mut bytes = Vec::with_capacity(32768);
+        let mut noise = match dither { Dither::Tpdf { seed } if !depth.float() => Some(Noise(if seed == 0 { 1 } else { seed })), _ => None };
         let decoded = decode_f64(input, rate, channels, |pcm| {
             for chunk in pcm.chunks(4096) {
                 if !keep_going() { return false; }
                 bytes.clear();
-                for &x in chunk { depth.append(x, &mut bytes); }
+                for &x in chunk {
+                    let x = if let Some(n) = noise.as_mut() { x + n.tpdf(depth.bits()) } else { x };
+                    depth.append(x, &mut bytes);
+                }
                 let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX-100) else {
                     error = Some(WavError::TooLarge); return false;
                 };
@@ -429,5 +454,33 @@ mod precision_tests {
         let mut b = Vec::new();
         WavDepth::I24.append(1.5, &mut b);
         assert_eq!(b, [255,255,127]);
+    }
+}
+
+pub fn estimate_wav_bytes(frames: u64, channels: u32, depth: WavDepth) -> Option<u64> {
+    if !(1..=2).contains(&channels) { return None; }
+    let data = frames.checked_mul(u64::from(channels) * u64::from(depth.bits()/8))?;
+    data.checked_add(data & 1)?.checked_add(if depth.float() {94} else {80})
+}
+
+#[cfg(test)]
+mod dither_tests {
+    use super::*;
+    #[test]
+    fn tpdf_is_bounded_and_centered() {
+        let mut n = Noise(42);
+        let mut sum = 0.0;
+        for _ in 0..100000 {
+            let x = n.tpdf(16) * 32768.0;
+            assert!(x.abs() <= 1.0);
+            sum += x;
+        }
+        assert!((sum / 100000.0).abs() < 0.01);
+    }
+    #[test]
+    fn estimate_large_file() {
+        assert_eq!(estimate_wav_bytes(96000*7200, 2, WavDepth::F64), Some(11059200094));
+        assert_eq!(estimate_wav_bytes(u64::MAX, 2, WavDepth::F64), None);
+        assert_eq!(estimate_wav_bytes(1, 1, WavDepth::U8), Some(82));
     }
 }
