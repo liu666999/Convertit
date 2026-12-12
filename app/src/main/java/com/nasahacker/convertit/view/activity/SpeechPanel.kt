@@ -60,14 +60,15 @@ internal fun SpeechPanel() {
     LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
     var chunkSeconds by rememberSaveable { mutableStateOf(preferences.number("chunk",30).coerceIn(5,30)) }
     var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
+    var reuseSession by rememberSaveable { mutableStateOf(preferences.flag("reuse")) }
     var advancedRecognition by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf(preferences.enum("format",SpeechCore.Format.TXT)) }
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
-    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,chunkSeconds,skipQuiet,probing) {
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,chunkSeconds,skipQuiet,reuseSession,probing) {
         if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -194,6 +195,11 @@ internal fun SpeechPanel() {
                     Text("跳过近乎无声的窗口",Modifier.weight(1f)); Switch(skipQuiet,{skipQuiet = it},enabled = !busy)
                 }
                 Text("仅过滤峰值不超过 -60 dBFS 的整段音频，不是 VAD。默认关闭，低音量人声可能被跳过。",style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("复用模型会话",Modifier.weight(1f)); Switch(reuseSession,{reuseSession = it},enabled = !busy)
+                }
+                Text("连续识别相同模型时复用一个会话，空闲30秒自动释放。默认关闭。",style = MaterialTheme.typography.bodySmall)
+                TextButton(enabled = !busy,onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { SpeechCore.releaseSession() } }.onSuccess { status = "已释放模型会话" }.onFailure { status = it.message ?: "释放失败" } } }) { Text("立即释放模型内存") }
             } },confirmButton = { TextButton(onClick = { advancedRecognition = false }) { Text("完成") } })
         ParameterRow("推理线程",threads,!busy) { threadDialog = true }
         if (threadDialog) AlertDialog(onDismissRequest = { threadDialog = false },title = { Text("推理线程") },
@@ -206,13 +212,13 @@ internal fun SpeechPanel() {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession)))
                 val selectedFormat = format
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
                     var summary = ""
                     val text = job.run { p ->
-                        val provider = p.backend?.let { " · 会话 " + backendLabel(it) } ?: ""
+                        val provider = p.backend?.let { " · 会话 " + backendLabel(it) + (if(p.reused) "（复用）" else "（新建）") + " · 初始化 " + p.initMs + "ms" } ?: ""
                         val speed = if (p.processedMs > 0 && p.elapsedMs > 0) " · %.2f× 实时".format(java.util.Locale.ROOT,p.processedMs.toDouble()/p.elapsedMs) else ""
                         summary = "音频 " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed
                         report(p.phase.name + " · " + summary)

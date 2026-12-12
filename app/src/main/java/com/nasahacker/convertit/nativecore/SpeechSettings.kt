@@ -19,6 +19,6 @@ class SpeechSettings(context: Context) {
             .putString("language",language.name).putString("format",format.name).putInt("threads",threads)
             .putString("strategy",qnn.strategy.name).putString("precision",qnn.precision.name)
             .putString("performance",qnn.performance.name).putInt("chunk",options.chunkSeconds)
-            .putBoolean("quiet",options.skipQuietChunks).apply()
+            .putBoolean("quiet",options.skipQuietChunks).putBoolean("reuse",options.reuseSession).apply()
     }
 }

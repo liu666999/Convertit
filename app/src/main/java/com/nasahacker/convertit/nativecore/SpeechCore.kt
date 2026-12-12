@@ -1,6 +1,10 @@
 package com.nasahacker.convertit.nativecore
 
 import java.io.File
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutionException
 
 object SpeechCore {
     enum class Engine { WHISPER, SHERPA, WHISPER_ONNX }
@@ -27,7 +31,7 @@ object SpeechCore {
     }
     fun languages(engine: Engine): List<Language> = if (engine == Engine.SHERPA) Language.entries.take(6)
         else Language.entries.filter { it != Language.CANTONESE }
-    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false) {
+    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false) {
         init { require(chunkSeconds in 5..30) }
     }
     enum class Format { TXT, SRT, VTT }
@@ -60,14 +64,23 @@ object SpeechCore {
             if (flags and 8 != 0) add(Acceleration.QNN_GPU)
         }
     } catch (_: LinkageError) { emptyList() }
+    // All native contexts live on one thread. The idle cleanup runs on that same thread.
+    private val worker = ScheduledThreadPoolExecutor(1) { runnable -> Thread(runnable,"ConvertIt-ASR").apply { isDaemon = true } }.apply { removeOnCancelPolicy = true }
+    private var idleRelease: ScheduledFuture<*>? = null
+    @JvmStatic private external fun releaseSessionNative()
+    private fun releaseOnWorker() { try { releaseSessionNative() } catch (_: LinkageError) {} }
+    fun releaseSession() {
+        worker.submit { idleRelease?.cancel(false); idleRelease = null; releaseOnWorker() }.get()
+    }
     interface Callback {
         fun keepGoing(): Boolean
         fun onProgress(processedMs: Long)
         fun onBackend(backend: Int) {}
+        fun onSessionReused(reused: Boolean) {}
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,
-        language: Int, threads: Int, format: Int, preference: Int, policy: Int, chunkSeconds: Int, skipQuietChunks: Boolean, callback: Callback
+        language: Int, threads: Int, format: Int, preference: Int, policy: Int, chunkSeconds: Int, skipQuietChunks: Boolean, reuseSession: Boolean, callback: Callback
     ): String
 
     /** Blocking offline recognition; invoke on an IO worker. */
@@ -81,8 +94,30 @@ object SpeechCore {
         require(acceleration !in listOf(Acceleration.QNN_HTP,Acceleration.QNN_GPU) || engine != Engine.WHISPER) { "QNN requires an ONNX engine" }
         require(acceleration != Acceleration.VULKAN || engine == Engine.WHISPER) { "Vulkan requires Whisper" }
         System.loadLibrary("convertit_audio_core")
-        return transcribeNative(input.absolutePath, model.absolutePath,
-            tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,
-            threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, callback)
+        val task = worker.submit<String> {
+            idleRelease?.cancel(false)
+            idleRelease = null
+            try {
+                check(callback.keepGoing()) { "Recognition cancelled" }
+                transcribeNative(input.absolutePath, model.absolutePath,
+                    tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,
+                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, options.reuseSession, callback)
+            } catch (e: Throwable) {
+                releaseOnWorker()
+                throw e
+            } finally {
+                if (options.reuseSession) idleRelease = worker.schedule({ releaseOnWorker(); idleRelease = null },30,TimeUnit.SECONDS)
+                else releaseOnWorker()
+            }
+        }
+        // Never allow cancellation of the caller to release the model lease while native work is active.
+        var interrupted = false
+        try {
+            while (true) {
+                try { return task.get() }
+                catch (_: InterruptedException) { interrupted = true }
+                catch (e: ExecutionException) { throw (e.cause ?: e) }
+            }
+        } finally { if (interrupted) Thread.currentThread().interrupt() }
     }
 }

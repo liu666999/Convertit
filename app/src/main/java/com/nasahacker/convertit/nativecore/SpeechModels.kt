@@ -63,6 +63,7 @@ object SpeechModels {
     @Synchronized fun migrate(context: Context, target: Location, active: () -> Boolean = { true }): String {
         if (location(context) == target) return "存储位置未改变"
         require(leases.isEmpty()) { "Models are in use" }
+        SpeechCore.releaseSession()
         val old = root(context)
         val dest = path(context,target)
         require(old.canonicalFile != dest.canonicalFile)
@@ -314,6 +315,7 @@ object SpeechModels {
     fun delete(context: Context, id: String): Boolean {
         validateId(id)
         if ((leases[id] ?: 0) > 0) return false
+        if (leases.isEmpty()) SpeechCore.releaseSession()
         val dir = File(root(context), id)
         return dir.isDirectory && File(dir, "engine").isFile && dir.deleteRecursively()
     }

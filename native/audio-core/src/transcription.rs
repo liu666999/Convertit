@@ -249,11 +249,42 @@ impl Recognizer for sherpa::Context{
 }
 
 #[cfg(all(target_os="android",feature="ffmpeg",any(feature="whisper",feature="sherpa")))]
+mod session_cache {
+    use super::Recognizer;
+    use std::cell::RefCell;
+    use std::os::unix::fs::MetadataExt;
+    #[derive(PartialEq,Eq,Debug)]
+    pub struct FileKey {
+        path: String, device:u64, inode:u64, size:u64, mtime:i64, mtime_ns:i64, ctime:i64, ctime_ns:i64,
+    }
+    impl FileKey {
+        pub fn new(path:&str)->Result<Self,String>{
+            let meta=std::fs::metadata(path).map_err(|e|format!("Model metadata: {e}"))?;
+            if !meta.is_file(){return Err("Model is not a file".into());}
+            Ok(Self{path:path.to_owned(),device:meta.dev(),inode:meta.ino(),size:meta.size(),mtime:meta.mtime(),mtime_ns:meta.mtime_nsec(),ctime:meta.ctime(),ctime_ns:meta.ctime_nsec()})
+        }
+    }
+    #[derive(PartialEq,Eq)]
+    pub struct Key {pub files:Vec<FileKey>,pub engine:i32,pub language:i32,pub threads:i32,pub preference:i32,pub policy:i32}
+    pub struct Entry {pub key:Key,pub backend:Box<dyn Recognizer>,pub selected:i32}
+    thread_local!{static CACHE:RefCell<Option<Entry>>=RefCell::new(None);}
+    pub fn take(key:&Key)->Option<Entry>{
+        CACHE.with(|cache|cache.borrow_mut().take().filter(|entry| &entry.key==key))
+    }
+    pub fn clear(){CACHE.with(|cache|drop(cache.borrow_mut().take()));}
+    pub fn put(entry:Entry){CACHE.with(|cache|*cache.borrow_mut()=Some(entry));}
+}
+#[cfg(all(target_os="android",feature="ffmpeg",any(feature="whisper",feature="sherpa")))]
+#[no_mangle]
+pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_releaseSessionNative(_env:jni::JNIEnv,_class:jni::objects::JClass){
+    let _=std::panic::catch_unwind(session_cache::clear);
+}
+#[cfg(all(target_os="android",feature="ffmpeg",any(feature="whisper",feature="sherpa")))]
 #[no_mangle]
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
@@ -271,8 +302,20 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         if policy<0 || policy>>3>4 || (policy & 6)==6 || (preference!=1 && (policy& !1)!=0) {return Err("Invalid QNN policy".into());}
         if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
+        let mut files=vec![session_cache::FileKey::new(&model)?];
+        if engine==1 || engine==2 {files.push(session_cache::FileKey::new(&tokens)?);}
+        if engine==2{
+            let decoder=std::path::Path::new(&model).with_file_name("decoder.onnx");
+            files.push(session_cache::FileKey::new(decoder.to_str().ok_or("Invalid decoder path")?)?);
+        }
+        let key=session_cache::Key{files,engine,language:language as i32,threads,preference,policy};
+        let reused=if reuse_session!=0{session_cache::take(&key)}else{session_cache::clear();None};
         let mut selected=4i32;
-        let mut backend:Box<dyn Recognizer>=match engine{
+        let was_reused=reused.is_some();
+        let mut backend:Box<dyn Recognizer>=if let Some(entry)=reused{
+            selected=entry.selected;
+            entry.backend
+        }else{match engine{
             #[cfg(feature="whisper")]
             0=>{
                 #[cfg(feature="whisper-vulkan")]
@@ -304,14 +347,17 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
                 Box::new(c)
             },
             _=>return Err("Backend unavailable".into()),
-        };
+        }};
+        env.call_method(&callback,"onSessionReused","(Z)V",&[JValue::Bool(if was_reused{1}else{0})]).map_err(|e|e.to_string())?;
         env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
         let shared=std::cell::RefCell::new(&mut env);
         let segments=recognize_file_with_options(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
         ).map_err(|e|format!("{e:?}"))?;
-        render(&segments,format).map_err(|e|format!("{e:?}"))
+        let text=render(&segments,format).map_err(|e|format!("{e:?}"))?;
+        if reuse_session!=0 {session_cache::put(session_cache::Entry{key,backend,selected});}
+        Ok(text)
     }));
     if env.exception_check().unwrap_or(true){return std::ptr::null_mut();}
     match result{
