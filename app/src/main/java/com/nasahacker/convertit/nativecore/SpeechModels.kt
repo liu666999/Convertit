@@ -44,9 +44,10 @@ object SpeechModels {
     }
     @Synchronized
     fun install(context: Context, id: String, engine: SpeechCore.Engine, model: Source,
-        tokens: Source? = null, active: () -> Boolean = { true }): Installed {
+        tokens: Source? = null, decoder: Source? = null, active: () -> Boolean = { true }): Installed {
         validateId(id)
-        require((engine == SpeechCore.Engine.SHERPA) == (tokens != null))
+        require((engine != SpeechCore.Engine.WHISPER) == (tokens != null))
+        require((engine == SpeechCore.Engine.WHISPER_ONNX) == (decoder != null))
         val root = root(context)
         val dest = File(root, id)
         require(!dest.exists()) { "Model already installed" }
@@ -55,6 +56,7 @@ object SpeechModels {
         try {
             copyVerified(context, model, File(stage, "model"), active)
             tokens?.let { copyVerified(context, it, File(stage, "tokens.txt"), active) }
+            decoder?.let { copyVerified(context, it, File(stage, "decoder.onnx"), active) }
             File(stage, "engine").writeText(engine.name)
             if (!active()) throw InterruptedIOException("Model import cancelled")
             if (!stage.renameTo(dest)) throw IOException("Cannot publish model")
@@ -67,7 +69,8 @@ object SpeechModels {
         require(File(dir, "engine").readText() == engine.name)
         val model = File(dir, "model")
         val tokens = File(dir, "tokens.txt").takeIf { it.isFile }
-        require(model.isFile && (engine != SpeechCore.Engine.SHERPA || tokens != null))
+        require(model.isFile && (engine == SpeechCore.Engine.WHISPER || tokens != null))
+        require(engine != SpeechCore.Engine.WHISPER_ONNX || File(dir,"decoder.onnx").isFile)
         return Installed(model, tokens)
     }
     data class RemoteSource(val url: String, val bytes: Long, val sha256: String)
@@ -123,9 +126,10 @@ object SpeechModels {
     @Synchronized
     fun download(context: Context, id: String, engine: SpeechCore.Engine, model: RemoteSource,
         tokens: RemoteSource? = null, active: () -> Boolean = { true },
-        progress: (String, Long, Long) -> Unit = { _, _, _ -> }): Installed {
+        decoder: RemoteSource? = null, progress: (String, Long, Long) -> Unit = { _, _, _ -> }): Installed {
         validateId(id)
-        require((engine == SpeechCore.Engine.SHERPA) == (tokens != null))
+        require((engine != SpeechCore.Engine.WHISPER) == (tokens != null))
+        require((engine == SpeechCore.Engine.WHISPER_ONNX) == (decoder != null))
         val root = root(context)
         val dest = File(root, id)
         require(!dest.exists()) { "Model already installed" }
@@ -134,6 +138,7 @@ object SpeechModels {
         try {
             downloadVerified(model, File(stage, "model"), active) { n, total -> progress("model", n, total) }
             tokens?.let { downloadVerified(it, File(stage, "tokens.txt"), active) { n, total -> progress("tokens", n, total) } }
+            decoder?.let { downloadVerified(it, File(stage, "decoder.onnx"), active) { n, total -> progress("decoder", n, total) } }
             File(stage, "engine").writeText(engine.name)
             if (!active()) throw InterruptedIOException("Download cancelled")
             if (!stage.renameTo(dest)) throw IOException("Cannot publish model")

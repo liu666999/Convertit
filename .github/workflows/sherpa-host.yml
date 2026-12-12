@@ -42,3 +42,14 @@ jobs:
       - name: Real SenseVoice inference
         working-directory: native/audio-core
         run: cargo test --features sherpa real_sensevoice_inference -- --ignored --nocapture
+
+      - name: Real Whisper-ONNX CPU inference
+        working-directory: native/audio-core
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/whisper-onnx.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2
+          mkdir "$RUNNER_TEMP/whisper-onnx"
+          tar -xjf "$RUNNER_TEMP/whisper-onnx.tar.bz2" -C "$RUNNER_TEMP/whisper-onnx" --strip-components=1
+          export SHERPA_WHISPER_ENCODER="$RUNNER_TEMP/whisper-onnx/tiny.en-encoder.int8.onnx"
+          export SHERPA_WHISPER_DECODER="$RUNNER_TEMP/whisper-onnx/tiny.en-decoder.int8.onnx"
+          export SHERPA_WHISPER_TOKENS="$RUNNER_TEMP/whisper-onnx/tiny.en-tokens.txt"
+          cargo test --features sherpa real_whisper_onnx_inference -- --ignored --nocapture

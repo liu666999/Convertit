@@ -126,10 +126,13 @@ internal fun SpeechPanel() {
                 engine = SpeechCore.Engine.SHERPA; acceleration = SpeechCore.Acceleration.AUTO
             }
         }
+        EngineTile("Whisper-ONNX","CPU / QNN · 实验性 GPU / NPU",engine == SpeechCore.Engine.WHISPER_ONNX,!busy,Modifier.fillMaxWidth()) {
+            engine = SpeechCore.Engine.WHISPER_ONNX; acceleration = SpeechCore.Acceleration.AUTO
+        }
         if (models.isEmpty()) ParameterRow("离线模型","尚未安装 · 管理模型",!busy) { modelActions = true }
         else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it }
         if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
-        if (modelActions) FeatureSection("模型管理",if (engine == SpeechCore.Engine.SHERPA) "SenseVoice · ONNX 模型及词表" else "Whisper · GGML 模型") {
+        if (modelActions) FeatureSection("模型管理",when(engine) { SpeechCore.Engine.SHERPA -> "SenseVoice · ONNX 模型及词表"; SpeechCore.Engine.WHISPER_ONNX -> "Whisper · 编码器、解码器及词表"; else -> "Whisper · GGML 模型" }) {
             ModelImportPanel(engine,!busy) { revision++ }
             ModelDownloadPanel(engine,modelId,!busy) { revision++ }
             TextButton(onClick = { modelActions = false }) { Text("收起") }
@@ -226,21 +229,21 @@ private fun HardwareAccelerationPanel(
     val hardware = if (qualcomm) "高通平台" else manufacturer
     Column(Modifier.fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("${Build.MODEL} · $chip · $hardware",style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.primary)
-        Text(if (probing) "正在检测原生运行库…" else "当前引擎：${if (engine == SpeechCore.Engine.SHERPA) "SenseVoice" else "Whisper"}",
+        Text(if (probing) "正在检测原生运行库…" else "当前引擎：${engineLabel(engine)}",
             color = MaterialTheme.colorScheme.primary,style = MaterialTheme.typography.labelLarge)
         if (probing) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (problem != null) Text("QNN 初始化提示：$problem",color = MaterialTheme.colorScheme.error)
         Column(Modifier.selectableGroup(),verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val choices = listOf(
-                Triple(SpeechCore.Acceleration.QNN_HTP,"高通 NPU（Hexagon HTP）","SenseVoice · 实验性 NPU 加速，需兼容模型"),
-                Triple(SpeechCore.Acceleration.QNN_GPU,"高通 GPU（Adreno QNN）","SenseVoice · 实验性 GPU 加速，需兼容模型"),
+                Triple(SpeechCore.Acceleration.QNN_HTP,"高通 NPU（Hexagon HTP）","ONNX 引擎 · 实验性 NPU 加速，需兼容模型"),
+                Triple(SpeechCore.Acceleration.QNN_GPU,"高通 GPU（Adreno QNN）","ONNX 引擎 · 实验性 GPU 加速，需兼容模型"),
                 Triple(SpeechCore.Acceleration.VULKAN,"Vulkan GPU","Whisper · Vulkan 计算后端"),
-                Triple(SpeechCore.Acceleration.AUTO,"自动选择","Whisper 优先 Vulkan；SenseVoice 当前默认 CPU"),
+                Triple(SpeechCore.Acceleration.AUTO,"自动选择","Whisper.cpp 优先 Vulkan；ONNX 引擎当前默认 CPU"),
                 Triple(SpeechCore.Acceleration.CPU,"纯 CPU（兼容模式）","本地多线程推理")
             )
             choices.forEach { (backend,title,detail) ->
                 val target = when (backend) {
-                    SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU -> SpeechCore.Engine.SHERPA
+                    SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU -> if (engine == SpeechCore.Engine.WHISPER) SpeechCore.Engine.WHISPER_ONNX else engine
                     SpeechCore.Acceleration.VULKAN -> SpeechCore.Engine.WHISPER
                     else -> engine
                 }
@@ -250,7 +253,7 @@ private fun HardwareAccelerationPanel(
                 val subtitle = detail + "\n" + when {
                     probing -> "检测中"
                     !available -> "运行库或设备后端未通过检测"
-                    switch -> "已检测到 · 点击切换至${if (target == SpeechCore.Engine.SHERPA) " SenseVoice" else " Whisper"}"
+                    switch -> "已检测到 · 点击切换至${" " + engineLabel(target)}"
                     active -> "当前选择 · 实际推理仍需验证"
                     else -> "可选择"
                 }
@@ -261,4 +264,10 @@ private fun HardwareAccelerationPanel(
             style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = enabled && !probing,onClick = refresh) { Text("重新检测硬件后端") }
     }
+}
+
+private fun engineLabel(engine: SpeechCore.Engine): String = when(engine) {
+    SpeechCore.Engine.WHISPER -> "Whisper.cpp"
+    SpeechCore.Engine.SHERPA -> "SenseVoice"
+    SpeechCore.Engine.WHISPER_ONNX -> "Whisper-ONNX"
 }

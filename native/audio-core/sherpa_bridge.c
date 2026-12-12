@@ -1,5 +1,6 @@
 #include "sherpa-onnx/c-api/c-api.h"
 #include <stdint.h>
+#include <string.h>
 typedef int (*text_sink)(void *,const char *);
 const void *convertit_sherpa_open_provider(const char *model,const char *tokens,const char *language,int32_t threads,const char *provider){
     SherpaOnnxOfflineRecognizerConfig c={0};
@@ -21,6 +22,29 @@ const void *convertit_sherpa_open_provider(const char *model,const char *tokens,
 }
 const void *convertit_sherpa_open(const char *model,const char *tokens,const char *language,int32_t threads){
     return convertit_sherpa_open_provider(model,tokens,language,threads,"cpu");
+}
+const void *convertit_sherpa_whisper_open_provider(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads,const char *provider){
+    SherpaOnnxOfflineRecognizerConfig c={0};
+    c.feat_config.sample_rate=16000;
+    c.feat_config.feature_dim=80;
+    c.model_config.whisper.encoder=encoder;
+    c.model_config.whisper.decoder=decoder;
+    c.model_config.whisper.language=strcmp(language,"auto")==0?"":language;
+    c.model_config.whisper.task="transcribe";
+    c.model_config.whisper.tail_paddings=-1;
+    c.model_config.tokens=tokens;
+    c.model_config.num_threads=threads;
+    c.model_config.provider=provider;
+    c.model_config.model_type="whisper";
+    c.decoding_method="greedy_search";
+#ifdef __cplusplus
+    try { return SherpaOnnxCreateOfflineRecognizer(&c); } catch (...) { return nullptr; }
+#else
+    return SherpaOnnxCreateOfflineRecognizer(&c);
+#endif
+}
+const void *convertit_sherpa_whisper_open(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads){
+    return convertit_sherpa_whisper_open_provider(encoder,decoder,tokens,language,threads,"cpu");
 }
 void convertit_sherpa_close(const void *p){
     if(p)SherpaOnnxDestroyOfflineRecognizer((const SherpaOnnxOfflineRecognizer *)p);

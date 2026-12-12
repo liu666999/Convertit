@@ -119,7 +119,7 @@ mod pcm_tests{
 pub mod whisper;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum EngineKind { Whisper, SherpaOnnx }
+pub enum EngineKind { Whisper, SherpaOnnx, WhisperOnnx }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Language { Auto, Chinese, English }
 impl Language {
@@ -148,7 +148,7 @@ impl Recognizer for whisper::Context {
 }
 /// Explicit capability reporting: a planned backend is never reported as available.
 pub fn compiled_backend(kind:EngineKind)->bool{
-    match kind{EngineKind::Whisper=>cfg!(feature="whisper"),EngineKind::SherpaOnnx=>cfg!(feature="sherpa")}
+    match kind{EngineKind::Whisper=>cfg!(feature="whisper"),EngineKind::SherpaOnnx|EngineKind::WhisperOnnx=>cfg!(feature="sherpa")}
 }
 #[cfg(test)]
 mod backend_tests {
@@ -255,7 +255,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
-        if matches!(preference,1|2) && engine!=1 {return Err("QNN requires Sherpa".into());}
+        if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
         let mut selected=4i32;
         let mut backend:Box<dyn Recognizer>=match engine{
@@ -282,6 +282,13 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
                     {return Err("QNN runtime not compiled".into());}
                 }else{Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?)}
             },
+            #[cfg(feature="sherpa")]
+            2=>{
+                let decoder=std::path::Path::new(&model).with_file_name("decoder.onnx");
+                let c=sherpa::WhisperContext::open(&model,decoder.to_str().ok_or("Invalid decoder path")?,&tokens,language,threads as u32,preference).map_err(|e|format!("{e:?}"))?;
+                if matches!(preference,1|2){selected=preference;}
+                Box::new(c)
+            },
             _=>return Err("Backend unavailable".into()),
         };
         env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
@@ -303,11 +310,11 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
 #[no_mangle]
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_capabilitiesNative(_env:jni::JNIEnv,_class:jni::objects::JClass,engine:jni::sys::jint)->jni::sys::jint{
     let mut flags=0;
-    if (engine==0 && cfg!(feature="whisper")) || (engine==1 && cfg!(feature="sherpa")) {flags|=1;}
+    if (engine==0 && cfg!(feature="whisper")) || (matches!(engine,1|2) && cfg!(feature="sherpa")) {flags|=1;}
     #[cfg(feature="whisper-vulkan")]
     if engine==0 && std::panic::catch_unwind(whisper::vulkan_device_count).unwrap_or(0)>0 {flags|=2;}
     #[cfg(feature="sherpa-qnn")]
-    if engine==1{flags|=sherpa::qnn_flags()<<2;}
+    if matches!(engine,1|2){flags|=sherpa::qnn_flags()<<2;}
     flags
 }
 
@@ -318,4 +325,15 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_confi
     let path:String=match env.get_string(&path){Ok(v)=>v.into(),Err(_)=>return 0};
     let path=match std::ffi::CString::new(path){Ok(v)=>v,Err(_)=>return 0};
     (unsafe{convertit_sherpa_qnn_configure(path.as_ptr())}==0) as u8
+}
+
+#[cfg(feature="sherpa")]
+impl Recognizer for sherpa::WhisperContext{
+    fn kind(&self)->EngineKind{EngineKind::WhisperOnnx}
+    fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,_language:Language,
+        _threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
+        let text=self.recognize_text(pcm,keep_going)?;
+        if text.trim().is_empty(){return Ok(Vec::new());}
+        Ok(vec![Segment{start_ms:offset_ms,end_ms:offset_ms.saturating_add(pcm.len() as u64/16),text}])
+    }
 }

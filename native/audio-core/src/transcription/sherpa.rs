@@ -8,6 +8,9 @@ extern "C" {
     fn convertit_sherpa_qnn_flags()->i32;
     #[cfg(feature="sherpa-qnn")]
     fn convertit_sherpa_qnn_open(model:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32,backend:i32)->*mut c_void;
+    fn convertit_sherpa_whisper_open(encoder:*const c_char,decoder:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32)->*mut c_void;
+    #[cfg(feature="sherpa-qnn")]
+    fn convertit_sherpa_whisper_qnn_open(encoder:*const c_char,decoder:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32,backend:i32)->*mut c_void;
     fn convertit_sherpa_close(p:*mut c_void);
     fn convertit_sherpa_run(p:*mut c_void,pcm:*const f32,n:i32,sink:extern "C" fn(*mut c_void,*const c_char)->i32,opaque:*mut c_void)->i32;
 }
@@ -76,5 +79,50 @@ mod tests{
         let text=context.recognize_text(&pcm,||true).unwrap();
         assert!(text.to_lowercase().contains("country"),"unexpected transcript: {text}");
         assert_eq!(context.recognize_text(&pcm,||false),Err(RecognitionError::Cancelled));
+    }
+}
+
+pub struct WhisperContext(Context);
+impl WhisperContext {
+    pub fn open(encoder:&str,decoder:&str,tokens:&str,language:Language,threads:u32,backend:i32)->Result<Self,RecognitionError>{
+        if !(1..=64).contains(&threads)||![encoder,decoder,tokens].iter().all(|p|std::path::Path::new(p).is_file()){return Err(RecognitionError::InvalidArgument);}
+        let e=CString::new(encoder).map_err(|_|RecognitionError::InvalidArgument)?;
+        let d=CString::new(decoder).map_err(|_|RecognitionError::InvalidArgument)?;
+        let t=CString::new(tokens).map_err(|_|RecognitionError::InvalidArgument)?;
+        let l=CString::new(language.code()).unwrap();
+        let pointer=match backend{
+            0|4=>unsafe{convertit_sherpa_whisper_open(e.as_ptr(),d.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32)},
+            1|2=>{
+                #[cfg(feature="sherpa-qnn")]
+                {if qnn_flags()&(1<<(backend-1))==0{return Err(RecognitionError::BackendUnavailable);}
+                 unsafe{convertit_sherpa_whisper_qnn_open(e.as_ptr(),d.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32,backend)}}
+                #[cfg(not(feature="sherpa-qnn"))]
+                {return Err(RecognitionError::BackendUnavailable);}
+            }
+            _=>return Err(RecognitionError::InvalidArgument),
+        };
+        NonNull::new(pointer).map(|p|Self(Context(p))).ok_or_else(||RecognitionError::Backend("Whisper-ONNX initialization failed; verify model pair and provider compatibility".into()))
+    }
+    pub fn recognize_text(&mut self,pcm:&[f32],keep_going:impl FnMut()->bool)->Result<String,RecognitionError>{
+        self.0.recognize_text(pcm,keep_going)
+    }
+}
+#[cfg(test)]
+mod whisper_tests{
+    use super::*;
+    #[test]
+    fn missing_files_rejected(){assert!(matches!(WhisperContext::open("","","",Language::Auto,4,4),Err(RecognitionError::InvalidArgument)));}
+    #[test]
+    #[ignore="requires Sherpa Whisper encoder/decoder/tokens and PCM fixture"]
+    fn real_whisper_onnx_inference(){
+        let e=std::env::var("SHERPA_WHISPER_ENCODER").unwrap();
+        let d=std::env::var("SHERPA_WHISPER_DECODER").unwrap();
+        let t=std::env::var("SHERPA_WHISPER_TOKENS").unwrap();
+        let bytes=std::fs::read(std::env::var("SHERPA_TEST_PCM").unwrap()).unwrap();
+        let pcm:Vec<f32>=bytes.chunks_exact(2).map(|x|i16::from_le_bytes([x[0],x[1]]) as f32/32768.0).collect();
+        let mut c=WhisperContext::open(&e,&d,&t,Language::English,2,4).unwrap();
+        let result=c.recognize_text(&pcm,||true).unwrap();
+        assert!(result.to_lowercase().contains("country"),"unexpected result: {result}");
+        assert_eq!(c.recognize_text(&pcm,||false),Err(RecognitionError::Cancelled));
     }
 }

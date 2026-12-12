@@ -3,7 +3,7 @@ package com.nasahacker.convertit.nativecore
 import java.io.File
 
 object SpeechCore {
-    enum class Engine { WHISPER, SHERPA }
+    enum class Engine { WHISPER, SHERPA, WHISPER_ONNX }
     enum class Acceleration { AUTO, QNN_HTP, QNN_GPU, VULKAN, CPU }
     enum class Language { AUTO, CHINESE, ENGLISH }
     enum class Format { TXT, SRT, VTT }
@@ -35,8 +35,9 @@ object SpeechCore {
         language: Language = Language.AUTO, threads: Int = 4,
         format: Format = Format.TXT, acceleration: Acceleration = Acceleration.AUTO, callback: Callback): String {
         require(input.isFile && model.isFile && threads in 1..64)
-        require(engine != Engine.SHERPA || tokens?.isFile == true)
-        require(acceleration !in listOf(Acceleration.QNN_HTP,Acceleration.QNN_GPU) || engine == Engine.SHERPA) { "QNN requires SenseVoice" }
+        require(engine == Engine.WHISPER || tokens?.isFile == true)
+        require(engine != Engine.WHISPER_ONNX || File(model.parentFile, "decoder.onnx").isFile)
+        require(acceleration !in listOf(Acceleration.QNN_HTP,Acceleration.QNN_GPU) || engine != Engine.WHISPER) { "QNN requires an ONNX engine" }
         require(acceleration != Acceleration.VULKAN || engine == Engine.WHISPER) { "Vulkan requires Whisper" }
         System.loadLibrary("convertit_audio_core")
         return transcribeNative(input.absolutePath, model.absolutePath,

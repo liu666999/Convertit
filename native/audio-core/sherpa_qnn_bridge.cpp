@@ -30,3 +30,9 @@ const void *convertit_sherpa_qnn_open(const char *model,const char *tokens,const
     return convertit_sherpa_open_provider(model,tokens,language,threads,backend==1?"qnn-htp":"qnn-gpu");
 }
 }
+
+extern "C" const void *convertit_sherpa_whisper_qnn_open(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads,int backend){
+    if(backend!=1 && backend!=2) return nullptr;
+    if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) return nullptr;
+    return convertit_sherpa_whisper_open_provider(encoder,decoder,tokens,language,threads,backend==1?"qnn-htp":"qnn-gpu");
+}

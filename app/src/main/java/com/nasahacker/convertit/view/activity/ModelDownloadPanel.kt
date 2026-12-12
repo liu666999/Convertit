@@ -31,6 +31,9 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
     var tokenUrl by remember { mutableStateOf("") }
     var tokenSize by remember { mutableStateOf("") }
     var tokenHash by remember { mutableStateOf("") }
+    var decoderUrl by remember { mutableStateOf("") }
+    var decoderSize by remember { mutableStateOf("") }
+    var decoderHash by remember { mutableStateOf("") }
     var fraction by remember { mutableStateOf(0f) }
     val cancelled = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) { onDispose { cancelled.set(true) } }
@@ -56,18 +59,19 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
             }
         }) { Text("删除") } }, dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
     if (dialog) {
-        val sherpa = engine == SpeechCore.Engine.SHERPA
+        val sherpa = engine != SpeechCore.Engine.WHISPER
+        val whisperOnnx = engine == SpeechCore.Engine.WHISPER_ONNX
         fun valid(u: String, n: String, h: String) = u.startsWith("https://") &&
             (n.toLongOrNull() ?: 0L) > 0 && h.matches(Regex("[0-9a-fA-F]{64}"))
         val ready = id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && valid(url,size,hash) &&
-            (!sherpa || valid(tokenUrl,tokenSize,tokenHash))
+            (!sherpa || valid(tokenUrl,tokenSize,tokenHash)) && (!whisperOnnx || valid(decoderUrl,decoderSize,decoderHash))
         AlertDialog(onDismissRequest = { if (!busy) dialog = false },
             title = { Text("下载 " + engine.name + " 模型") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     run {
-                        Text(if (sherpa) "SenseVoice 多语言模型预设" else "Whisper 多语言模型预设")
-                        (if (sherpa) SpeechModelCatalog.sherpa else SpeechModelCatalog.whisper).forEach { preset ->
+                        Text(if (whisperOnnx) "Whisper-ONNX：填写同一套模型的三个文件及可信校验值" else if (sherpa) "SenseVoice 多语言模型预设" else "Whisper 多语言模型预设")
+                        (if (whisperOnnx) emptyList() else if (sherpa) SpeechModelCatalog.sherpa else SpeechModelCatalog.whisper).forEach { preset ->
                             OutlinedButton(enabled = !busy, onClick = {
                                 id = preset.id
                                 url = preset.source.url
@@ -89,17 +93,23 @@ internal fun ModelDownloadPanel(engine: SpeechCore.Engine, selected: String, ena
                         OutlinedTextField(tokenSize, { tokenSize = it }, label = { Text("词表字节数") }, enabled = !busy)
                         OutlinedTextField(tokenHash, { tokenHash = it }, label = { Text("词表 SHA256") }, enabled = !busy)
                     }
+                    if (whisperOnnx) {
+                        OutlinedTextField(decoderUrl,{ decoderUrl = it },label = { Text("解码器 HTTPS 地址") },enabled = !busy)
+                        OutlinedTextField(decoderSize,{ decoderSize = it },label = { Text("解码器字节数") },enabled = !busy)
+                        OutlinedTextField(decoderHash,{ decoderHash = it },label = { Text("解码器 SHA256") },enabled = !busy)
+                    }
                     if (busy) { LinearProgressIndicator(progress = { fraction }); Text(status) }
                 }
             }, confirmButton = { TextButton(enabled = ready && !busy, onClick = {
                 val model = SpeechModels.RemoteSource(url,size.toLong(),hash)
                 val tokens = if (sherpa) SpeechModels.RemoteSource(tokenUrl,tokenSize.toLong(),tokenHash) else null
+                val decoder = if (whisperOnnx) SpeechModels.RemoteSource(decoderUrl,decoderSize.toLong(),decoderHash) else null
                 val target = id
                 val stop = AtomicBoolean(false)
                 val app = context.applicationContext
                 TaskCenter.submit("模型下载",target,{ stop.set(true) }) { report ->
                     var last = 0L
-                    SpeechModels.download(app,target,engine,model,tokens,{ !stop.get() }) { part,n,total ->
+                    SpeechModels.download(app,target,engine,model,tokens,{ !stop.get() },decoder) { part,n,total ->
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now-last >= 250 || n == total) {
                             last = now
