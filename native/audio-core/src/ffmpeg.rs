@@ -2406,3 +2406,35 @@ mod ogg_roundtrip_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod amr_decoder_tests {
+    use super::*;
+    #[test]
+    fn amr_storage_sid_frames_decode() {
+        let dir=std::env::temp_dir().join(format!("convertit-amr-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        // AMR storage-format SID frames: FT=8 (NB), FT=9 (WB), Q=1.
+        for (name,header,rate,ft,payload) in [
+            ("nb",b"#!AMR\n".as_slice(),8000u32,8u8,5usize),
+            ("wb",b"#!AMR-WB\n".as_slice(),16000u32,9u8,5usize)
+        ] {
+            let path=dir.join(format!("{name}.amr"));
+            let mut data=header.to_vec();
+            for _ in 0..20 {
+                data.push((ft<<3)|4);
+                data.extend(std::iter::repeat(0u8).take(payload));
+            }
+            std::fs::write(&path,data).unwrap();
+            let info=probe(path.to_str().unwrap()).unwrap();
+            assert_eq!(info.sample_rate,rate);
+            assert_eq!(info.channels,1);
+            let mut samples=0usize;
+            assert!(decode_f64(path.to_str().unwrap(),rate,1,|pcm|{
+                samples+=pcm.len();true
+            }).is_ok(),"{name} decode failed");
+            assert_eq!(samples,rate as usize*20/50);
+        }
+    }
+}
