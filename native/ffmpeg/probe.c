@@ -60,3 +60,17 @@ int convertit_probe_extended(const char *path, int32_t *sample_rate,
     uint64_t mask;
     return convertit_probe_layout(path, sample_rate, channels, duration_us, bits, kind, &mask);
 }
+
+#if defined(__unix__) || defined(__ANDROID__)
+#include <sys/statvfs.h>
+#include <errno.h>
+int convertit_available_bytes(const char *path, uint64_t *available) {
+    struct statvfs st;
+    if (!path || !available) return EINVAL;
+    if (statvfs(path, &st) != 0) return errno;
+    uint64_t block = st.f_frsize ? st.f_frsize : st.f_bsize;
+    uint64_t count = st.f_bavail;
+    *available = block && count > UINT64_MAX / block ? UINT64_MAX : count * block;
+    return 0;
+}
+#endif
