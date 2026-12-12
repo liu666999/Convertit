@@ -99,3 +99,94 @@ mod tests {
         assert_eq!(state.error, Some(DecodeError::Interrupted));
     }
 }
+
+mod mp3 {
+    use super::*;
+    use std::{fs::OpenOptions, io::{BufWriter, Write}, path::Path, ptr::NonNull};
+    extern "C" {
+        fn lame_init() -> *mut c_void;
+        fn lame_close(g: *mut c_void) -> i32;
+        fn lame_set_in_samplerate(g: *mut c_void, rate: i32) -> i32;
+        fn lame_set_out_samplerate(g: *mut c_void, rate: i32) -> i32;
+        fn lame_set_num_channels(g: *mut c_void, channels: i32) -> i32;
+        fn lame_set_brate(g: *mut c_void, bitrate: i32) -> i32;
+        fn lame_set_bWriteVbrTag(g: *mut c_void, enabled: i32) -> i32;
+        fn lame_init_params(g: *mut c_void) -> i32;
+        fn lame_encode_buffer(g: *mut c_void, left: *const i16, right: *const i16,
+            frames: i32, out: *mut u8, size: i32) -> i32;
+        fn lame_encode_buffer_interleaved(g: *mut c_void, pcm: *const i16,
+            frames: i32, out: *mut u8, size: i32) -> i32;
+        fn lame_encode_flush(g: *mut c_void, out: *mut u8, size: i32) -> i32;
+    }
+    struct Encoder(NonNull<c_void>);
+    impl Drop for Encoder {
+        fn drop(&mut self) { unsafe { lame_close(self.0.as_ptr()); } }
+    }
+    #[derive(Debug)]
+    pub enum Mp3Error {
+        InvalidArgument,
+        Encoder(i32),
+        Decode(DecodeError),
+        Io(std::io::Error),
+    }
+    pub fn encode_mp3(input: &str, output: &Path, rate: u32, channels: u32,
+        bitrate: u32, mut keep_going: impl FnMut() -> bool) -> Result<(), Mp3Error> {
+        let allowed: &[u32] = match rate {
+            32000 | 44100 | 48000 => &[32,40,48,56,64,80,96,112,128,160,192,224,256,320],
+            8000 | 11025 | 12000 | 16000 | 22050 | 24000 => &[8,16,24,32,40,48,56,64,80,96,112,128,144,160],
+            _ => return Err(Mp3Error::InvalidArgument),
+        };
+        if !(1..=2).contains(&channels) || !allowed.contains(&bitrate) {
+            return Err(Mp3Error::InvalidArgument);
+        }
+        let enc = Encoder(NonNull::new(unsafe { lame_init() }).ok_or(Mp3Error::Encoder(-1))?);
+        let g = enc.0.as_ptr();
+        unsafe {
+            for status in [lame_set_in_samplerate(g, rate as i32),
+                lame_set_out_samplerate(g, rate as i32), lame_set_num_channels(g, channels as i32),
+                lame_set_brate(g, bitrate as i32), lame_set_bWriteVbrTag(g, 0), lame_init_params(g)] {
+                if status < 0 { return Err(Mp3Error::Encoder(status)); }
+            }
+        }
+        let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(Mp3Error::Io)?;
+        let result = (|| {
+            let mut writer = BufWriter::new(file);
+            let mut buffer = vec![0u8; 16384];
+            let mut failure = None;
+            let mut frames_written = 0u64;
+            let decoded = decode_pcm(input, rate, channels, |pcm| {
+                for chunk in pcm.chunks(4096 * channels as usize) {
+                    if !keep_going() { return false; }
+                    let frames = (chunk.len() / channels as usize) as i32;
+                    let n = unsafe {
+                        if channels == 1 {
+                            lame_encode_buffer(g, chunk.as_ptr(), chunk.as_ptr(), frames,
+                                buffer.as_mut_ptr(), buffer.len() as i32)
+                        } else {
+                            lame_encode_buffer_interleaved(g, chunk.as_ptr(), frames,
+                                buffer.as_mut_ptr(), buffer.len() as i32)
+                        }
+                    };
+                    if n < 0 || n as usize > buffer.len() {
+                        failure = Some(Mp3Error::Encoder(n)); return false;
+                    }
+                    if let Err(e) = writer.write_all(&buffer[..n as usize]) {
+                        failure = Some(Mp3Error::Io(e)); return false;
+                    }
+                    frames_written += frames as u64;
+                }
+                true
+            });
+            if let Some(error) = failure { return Err(error); }
+            decoded.map_err(Mp3Error::Decode)?;
+            if frames_written == 0 { return Err(Mp3Error::InvalidArgument); }
+            let n = unsafe { lame_encode_flush(g, buffer.as_mut_ptr(), buffer.len() as i32) };
+            if n < 0 || n as usize > buffer.len() { return Err(Mp3Error::Encoder(n)); }
+            writer.write_all(&buffer[..n as usize]).map_err(Mp3Error::Io)?;
+            writer.flush().map_err(Mp3Error::Io)
+        })();
+        if result.is_err() { let _ = std::fs::remove_file(output); }
+        result
+    }
+}
+pub use mp3::{encode_mp3, Mp3Error};
