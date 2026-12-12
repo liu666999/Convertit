@@ -729,3 +729,52 @@ mod space_tests {
         assert_eq!(estimate_layout_duration(u64::MAX,768000,ChannelLayout::standard(8).unwrap(),WavDepth::F64),None);
     }
 }
+
+#[derive(Clone, Copy)]
+pub struct PrecisionWavOptions {
+    pub sample_rate: Option<u32>,
+    pub layout: Option<ChannelLayout>,
+    pub depth: Option<WavDepth>,
+    pub quality: ResampleQuality,
+    pub dither: Dither,
+}
+impl PrecisionWavOptions {
+    pub fn resolve(&self, source: &SourceInfo) -> Result<(u32, ChannelLayout, WavDepth), WavError> {
+        let rate = self.sample_rate.unwrap_or(source.audio.sample_rate);
+        let layout = self.layout.or_else(|| ChannelLayout::preserve(source)).ok_or(WavError::InvalidArgument)?;
+        let depth = self.depth.or(source.depth).ok_or(WavError::InvalidArgument)?;
+        if !(8000..=768000).contains(&rate) || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
+            return Err(WavError::InvalidArgument);
+        }
+        Ok((rate, layout, depth))
+    }
+    pub fn estimate(&self, source: &SourceInfo) -> Result<Option<u64>, WavError> {
+        let (rate, layout, depth) = self.resolve(source)?;
+        match source.audio.duration_us {
+            Some(us) => estimate_layout_duration(us,rate,layout,depth).map(Some).ok_or(WavError::TooLarge),
+            None => Ok(None),
+        }
+    }
+}
+pub fn convert_precision_wav(input: &str, output: &std::path::Path,
+    options: PrecisionWavOptions, keep_going: impl FnMut() -> bool) -> Result<(), WavError> {
+    let source = probe_source(input).map_err(|e| WavError::Decode(DecodeError::Native(e)))?;
+    let (rate,layout,depth) = options.resolve(&source)?;
+    options.estimate(&source)?;
+    encode_quality_wav(input,output,rate,layout,depth,options.dither,options.quality,keep_going)
+}
+#[cfg(test)]
+mod unified_wav_tests {
+    use super::*;
+    #[test]
+    fn preserve_rear_layout_and_reject_unknown() {
+        let source = SourceInfo { audio: AudioInfo {sample_rate:48000,channels:6,duration_us:Some(1000000)},
+            depth:Some(WavDepth::I24),source_bits:Some(24),channel_mask:Some(0x3f) };
+        let options = PrecisionWavOptions {sample_rate:None,layout:None,depth:None,
+            quality:ResampleQuality::Standard,dither:Dither::Off};
+        assert_eq!(options.resolve(&source).unwrap().1.mask,0x3f);
+        assert_eq!(options.estimate(&source).unwrap(),Some(864104));
+        let unknown = SourceInfo {channel_mask:None,..source};
+        assert!(options.resolve(&unknown).is_err());
+    }
+}
