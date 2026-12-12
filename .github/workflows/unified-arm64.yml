@@ -2,7 +2,16 @@ name: Unified ARM64 application
 on:
   push:
     branches: ['feature/silk-rust-integration']
-    paths: ['.github/workflows/unified-arm64.yml']
+    paths:
+      - '.github/workflows/unified-arm64.yml'
+      - 'native/audio-core/**'
+      - 'native/ffmpeg/**'
+      - 'native/asr/**'
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
   workflow_dispatch:
     inputs:
       vulkan:

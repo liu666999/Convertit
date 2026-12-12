@@ -1633,6 +1633,7 @@ pub enum ConversionTarget {
     Flac(FlacOptions),
     Lossy { options:LossyOptions, control:RateControl },
 }
+#[derive(Debug)]
 pub enum ConversionError { Audio(WavError), Mp3(Mp3Error) }
 pub struct ConversionEngine;
 impl ConversionEngine {
