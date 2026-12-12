@@ -2472,3 +2472,85 @@ mod metadata_roundtrip_tests {
         }
     }
 }
+
+
+/// Stream normalized interleaved PCM in input order, with optional silence between clips.
+/// The sink owns output finalization and cleanup; false cancels the operation.
+pub fn concatenate_pcm(
+    inputs: &[&str], rate: u32, layout: ChannelLayout, quality: ResampleQuality,
+    gap_frames: u64, mut sink: impl FnMut(&[f64]) -> bool,
+    mut keep_going: impl FnMut() -> bool,
+) -> Result<u64, DecodeError> {
+    if inputs.len() < 2 || inputs.iter().any(|p| p.is_empty() || p.contains('\0'))
+        || !(8000..=768000).contains(&rate)
+        || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
+        return Err(DecodeError::InvalidArgument);
+    }
+    let channels = layout.channels() as usize;
+    let silence = vec![0.0; 4096 * channels];
+    let mut total = 0u64;
+    for (index, input) in inputs.iter().enumerate() {
+        if !keep_going() { return Err(DecodeError::Interrupted); }
+        if index != 0 {
+            let mut remaining = gap_frames;
+            while remaining > 0 {
+                let frames = remaining.min(4096);
+                let next = total.checked_add(frames).ok_or(DecodeError::InvalidArgument)?;
+                if !keep_going() || !sink(&silence[..frames as usize * channels]) {
+                    return Err(DecodeError::Interrupted);
+                }
+                total = next;
+                remaining -= frames;
+            }
+        }
+        let mut overflow = false;
+        let result = decode_f64_quality(input, rate, layout, quality, |pcm| {
+            if pcm.len() % channels != 0 { overflow = true; return false; }
+            let Some(next) = total.checked_add((pcm.len() / channels) as u64) else {
+                overflow = true; return false;
+            };
+            if !keep_going() || !sink(pcm) { return false; }
+            total = next;
+            true
+        });
+        if overflow { return Err(DecodeError::InvalidArgument); }
+        result?;
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod concatenate_tests {
+    use super::*;
+    #[test]
+    fn validates_inputs_and_cancels_before_decode() {
+        let layout = ChannelLayout::standard(2).unwrap();
+        assert_eq!(concatenate_pcm(&["a"], 48000, layout, ResampleQuality::Standard, 0, |_| true, || true), Err(DecodeError::InvalidArgument));
+        assert_eq!(concatenate_pcm(&["a", "b"], 48000, layout, ResampleQuality::Standard, 0, |_| true, || false), Err(DecodeError::Interrupted));
+    }
+    #[test]
+    fn preserves_order_and_inserts_exact_silence() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("convertit-concat-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(dir.clone());
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        for (path, value) in [(&a, 8192i16), (&b, -8192i16)] {
+            let mut f = std::fs::File::create(path).unwrap();
+            f.write_all(&wav_header(16000, 1, 640)).unwrap();
+            for _ in 0..320 { f.write_all(&value.to_le_bytes()).unwrap(); }
+        }
+        let mut pcm = Vec::new();
+        let frames = concatenate_pcm(&[a.to_str().unwrap(), b.to_str().unwrap()], 16000,
+            ChannelLayout::standard(1).unwrap(), ResampleQuality::Standard, 80,
+            |chunk| { pcm.extend_from_slice(chunk); true }, || true).unwrap();
+        assert_eq!(frames, 720);
+        assert_eq!(pcm.len(), 720);
+        assert!(pcm[..320].iter().all(|x| (*x - 0.25).abs() < 1e-9));
+        assert!(pcm[320..400].iter().all(|x| *x == 0.0));
+        assert!(pcm[400..].iter().all(|x| (*x + 0.25).abs() < 1e-9));
+    }
+}
