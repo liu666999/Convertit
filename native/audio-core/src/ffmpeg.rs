@@ -2368,3 +2368,47 @@ mod aac_roundtrip_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ogg_roundtrip_tests {
+    use super::*;
+    #[test]
+    fn ogg_and_opus_capability_matches_conversion() {
+        let dir=std::env::temp_dir().join(format!("convertit-ogg-{}-{}",std::process::id(),NEXT_TASK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let source=dir.join("source.wav");
+        let rate=48000u32;
+        let mut wav=precision_header(rate,2,WavDepth::F64,u64::from(rate)*16);
+        for i in 0..rate {
+            for hz in [440.0,660.0] {
+                let x=0.4*(2.0*std::f64::consts::PI*hz*i as f64/rate as f64).sin();
+                wav.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        std::fs::write(&source,wav).unwrap();
+        for (format,ext) in [(OutputFormat::Ogg,"ogg"),(OutputFormat::Opus,"opus")] {
+            let target=dir.join(format!("result.{ext}"));
+            let options=LossyOptions{format,sample_rate:rate,channels:2,bitrate_kbps:128,quality:ResampleQuality::Standard};
+            let control=RateControl::TargetBitrate(128);
+            let supported=probe_lossy_mode(options,control).is_ok();
+            let result=encode_lossy_mode(source.to_str().unwrap(),&target,options,control,||true);
+            if !supported {
+                eprintln!("{ext}: encoder unavailable in current build");
+                assert!(result.is_err() && !target.exists());
+                continue;
+            }
+            assert!(result.is_ok(),"{ext} encode failed");
+            let info=probe(target.to_str().unwrap()).unwrap();
+            assert_eq!(info.sample_rate,rate);
+            assert_eq!(info.channels,2);
+            let mut frames=0usize;
+            let mut energy=0.0;
+            assert!(decode_f64(target.to_str().unwrap(),rate,2,|pcm|{
+                frames+=pcm.len()/2;energy+=pcm.iter().map(|x|x*x).sum::<f64>();true
+            }).is_ok());
+            assert!((46000..=52000).contains(&frames));
+            assert!(energy/(frames*2) as f64>0.01);
+        }
+    }
+}
