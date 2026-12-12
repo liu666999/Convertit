@@ -1,0 +1,144 @@
+#include <errno.h>
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libavutil/audio_fifo.h>
+#include <libswresample/swresample.h>
+
+typedef struct {
+    AVFormatContext *fmt;
+    AVCodecContext *enc;
+    AVStream *stream;
+    AVAudioFifo *fifo;
+    SwrContext *swr;
+    int64_t pts;
+} Encoder;
+
+static int drain(Encoder *e, AVFrame *frame) {
+    int ret = avcodec_send_frame(e->enc, frame);
+    if (ret < 0) return ret;
+    AVPacket *pkt = av_packet_alloc();
+    if (!pkt) return AVERROR(ENOMEM);
+    while ((ret = avcodec_receive_packet(e->enc, pkt)) >= 0) {
+        av_packet_rescale_ts(pkt, e->enc->time_base, e->stream->time_base);
+        pkt->stream_index = e->stream->index;
+        ret = av_interleaved_write_frame(e->fmt, pkt);
+        av_packet_unref(pkt);
+        if (ret < 0) break;
+    }
+    av_packet_free(&pkt);
+    return ret == AVERROR(EAGAIN) || ret == AVERROR_EOF ? 0 : ret;
+}
+
+static int consume(Encoder *e, int final) {
+    int block = e->enc->frame_size ? e->enc->frame_size : 1024;
+    while (av_audio_fifo_size(e->fifo) >= block || (final && av_audio_fifo_size(e->fifo))) {
+        int n = av_audio_fifo_size(e->fifo);
+        if (n > block) n = block;
+        AVFrame *f = av_frame_alloc();
+        if (!f) return AVERROR(ENOMEM);
+        f->nb_samples = n;
+        f->format = e->enc->sample_fmt;
+        f->sample_rate = e->enc->sample_rate;
+        int ret = av_channel_layout_copy(&f->ch_layout, &e->enc->ch_layout);
+        if (ret >= 0) ret = av_frame_get_buffer(f, 0);
+        if (ret >= 0 && av_audio_fifo_read(e->fifo, (void **)f->extended_data, n) != n)
+            ret = AVERROR(EIO);
+        if (ret >= 0) {
+            f->pts = e->pts;
+            e->pts += n;
+            ret = drain(e, f);
+        }
+        av_frame_free(&f);
+        if (ret < 0) return ret;
+    }
+    return 0;
+}
+
+void convertit_encoder_free(Encoder *e) {
+    if (!e) return;
+    swr_free(&e->swr);
+    if (e->fifo) av_audio_fifo_free(e->fifo);
+    avcodec_free_context(&e->enc);
+    if (e->fmt) {
+        if (!(e->fmt->oformat->flags & AVFMT_NOFILE)) avio_closep(&e->fmt->pb);
+        avformat_free_context(e->fmt);
+    }
+    av_free(e);
+}
+
+int convertit_encoder_open(Encoder **out, const char *path, int format, int rate, int channels, int bitrate) {
+    if (!out || !path || rate < 8000 || rate > 192000 || channels < 1 || channels > 2 || bitrate < 0 || bitrate > 1000000)
+        return AVERROR(EINVAL);
+    *out = NULL;
+    const char *mux;
+    enum AVCodecID id;
+    switch (format) {
+        case 0: mux = "flac"; id = AV_CODEC_ID_FLAC; break;
+        case 1: mux = "adts"; id = AV_CODEC_ID_AAC; break;
+        case 2: mux = "mp4"; id = AV_CODEC_ID_AAC; break;
+        case 3: mux = "ogg"; id = AV_CODEC_ID_VORBIS; break;
+        case 4: mux = "ogg"; id = AV_CODEC_ID_OPUS; break;
+        default: return AVERROR(EINVAL);
+    }
+    Encoder *e = av_mallocz(sizeof(*e));
+    if (!e) return AVERROR(ENOMEM);
+    int ret = avformat_alloc_output_context2(&e->fmt, NULL, mux, path);
+    if (ret < 0) goto fail;
+    const AVCodec *codec = avcodec_find_encoder(id);
+    if (!codec) { ret = AVERROR_ENCODER_NOT_FOUND; goto fail; }
+    e->enc = avcodec_alloc_context3(codec);
+    e->stream = avformat_new_stream(e->fmt, NULL);
+    if (!e->enc || !e->stream) { ret = AVERROR(ENOMEM); goto fail; }
+    e->enc->sample_rate = rate;
+    e->enc->time_base = (AVRational){1, rate};
+    e->enc->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
+    av_channel_layout_default(&e->enc->ch_layout, channels);
+    if (id != AV_CODEC_ID_FLAC) e->enc->bit_rate = bitrate;
+    if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    if ((ret = avcodec_open2(e->enc, codec, NULL)) < 0) goto fail;
+    if ((ret = avcodec_parameters_from_context(e->stream->codecpar, e->enc)) < 0) goto fail;
+    e->stream->time_base = e->enc->time_base;
+    e->fifo = av_audio_fifo_alloc(e->enc->sample_fmt, channels, 1024);
+    if (!e->fifo) { ret = AVERROR(ENOMEM); goto fail; }
+    AVChannelLayout input = {0};
+    av_channel_layout_default(&input, channels);
+    ret = swr_alloc_set_opts2(&e->swr, &e->enc->ch_layout, e->enc->sample_fmt, rate,
+        &input, AV_SAMPLE_FMT_S16, rate, 0, NULL);
+    av_channel_layout_uninit(&input);
+    if (ret < 0 || (ret = swr_init(e->swr)) < 0) goto fail;
+    if (!(e->fmt->oformat->flags & AVFMT_NOFILE) && (ret = avio_open(&e->fmt->pb, path, AVIO_FLAG_WRITE)) < 0) goto fail;
+    if ((ret = avformat_write_header(e->fmt, NULL)) < 0) goto fail;
+    *out = e;
+    return 0;
+fail:
+    convertit_encoder_free(e);
+    return ret;
+}
+
+int convertit_encoder_write(Encoder *e, const int16_t *pcm, int frames) {
+    if (!e || !pcm || frames <= 0 || frames > 4096) return AVERROR(EINVAL);
+    uint8_t **data = NULL;
+    int channels = e->enc->ch_layout.nb_channels;
+    int cap = swr_get_out_samples(e->swr, frames);
+    if (cap <= 0) return AVERROR(EINVAL);
+    int ret = av_samples_alloc_array_and_samples(&data, NULL, channels, cap, e->enc->sample_fmt, 0);
+    if (ret < 0) return ret;
+    const uint8_t *input = (const uint8_t *)pcm;
+    ret = swr_convert(e->swr, data, cap, &input, frames);
+    if (ret >= 0) {
+        int n = ret;
+        ret = av_audio_fifo_write(e->fifo, (void **)data, n);
+        if (ret >= 0) ret = ret == n ? consume(e, 0) : AVERROR(EIO);
+    }
+    av_freep(&data[0]);
+    av_freep(&data);
+    return ret;
+}
+
+int convertit_encoder_finish(Encoder *e) {
+    if (!e) return AVERROR(EINVAL);
+    int ret = consume(e, 1);
+    if (ret >= 0) ret = drain(e, NULL);
+    if (ret >= 0) ret = av_write_trailer(e->fmt);
+    return ret;
+}
