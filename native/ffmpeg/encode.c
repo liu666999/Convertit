@@ -17,6 +17,18 @@ typedef struct {
     enum AVSampleFormat input_fmt;
 } Encoder;
 
+/* FFmpeg 7.1+ exposes supported formats through the configuration API. */
+static int select_sample_format(AVCodecContext *ctx, const AVCodec *codec) {
+    const void *configs = NULL;
+    int count = 0;
+    int ret = avcodec_get_supported_config(ctx, codec, AV_CODEC_CONFIG_SAMPLE_FORMAT,
+                                          0, &configs, &count);
+    if (ret < 0) return ret;
+    ctx->sample_fmt = configs && count > 0
+        ? ((const enum AVSampleFormat *)configs)[0] : AV_SAMPLE_FMT_S16;
+    return 0;
+}
+
 static int drain(Encoder *e, AVFrame *frame) {
     int ret = avcodec_send_frame(e->enc, frame);
     if (ret < 0) return ret;
@@ -112,7 +124,7 @@ static int encoder_open(Encoder **out, const char *path, int format, int rate, i
     if (!e->enc || !e->stream) { ret = AVERROR(ENOMEM); goto fail; }
     e->enc->sample_rate = rate;
     e->enc->time_base = (AVRational){1, rate};
-    e->enc->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
+    if ((ret = select_sample_format(e->enc, codec)) < 0) goto fail;
     e->input_fmt = floating ? AV_SAMPLE_FMT_DBL : (bits ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16);
     if (bits) {
         e->enc->sample_fmt = bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
@@ -262,7 +274,8 @@ int convertit_lossy_capability_mode(int format, int rate, int channels, int bitr
     if (!ctx) return AVERROR(ENOMEM);
     ctx->sample_rate = rate;
     ctx->time_base = (AVRational){1,rate};
-    ctx->sample_fmt = codec->sample_fmts ? codec->sample_fmts[0] : AV_SAMPLE_FMT_S16;
+    int format_ret = select_sample_format(ctx, codec);
+    if (format_ret < 0) { avcodec_free_context(&ctx); return format_ret; }
     int config = configure_rate_control(ctx,id,mode,quality,bitrate);
     if (config < 0) { avcodec_free_context(&ctx); return config; }
     av_channel_layout_default(&ctx->ch_layout,channels);
