@@ -7,6 +7,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,7 +18,14 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
@@ -26,43 +35,74 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 class ToolsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         TaskCenter.initialize(applicationContext)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("notification_requested",false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("notification_requested",true).apply()
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),4201)
         }
         setContent {
-            MaterialTheme(colorScheme = when {
-                android.os.Build.VERSION.SDK_INT >= 31 && isSystemInDarkTheme() -> dynamicDarkColorScheme(this@ToolsActivity)
-                android.os.Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this@ToolsActivity)
-                isSystemInDarkTheme() -> darkColorScheme()
+            val preferences = remember { getSharedPreferences("ui-settings",MODE_PRIVATE) }
+            var theme by rememberSaveable { mutableStateOf(preferences.getString("theme","system") ?: "system") }
+            var dynamic by rememberSaveable { mutableStateOf(preferences.getBoolean("dynamic",true)) }
+            val dark = theme == "dark" || (theme == "system" && isSystemInDarkTheme())
+            val colors = when {
+                dynamic && Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this@ToolsActivity)
+                dynamic && Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this@ToolsActivity)
+                dark -> darkColorScheme()
                 else -> lightColorScheme()
-            }) {
-                Surface(Modifier.fillMaxSize()) { Tools() }
+            }
+            MaterialExpressiveTheme(colorScheme = colors) {
+                Tools(theme,dynamic,{ theme = it; preferences.edit().putString("theme",it).apply() },
+                    { dynamic = it; preferences.edit().putBoolean("dynamic",it).apply() })
             }
         }
     }
 
-    @Composable private fun Tools() {
+    private data class Destination(val page: Int, val label: String, val icon: ImageVector)
+    @Composable private fun Tools(theme: String, dynamic: Boolean, changeTheme: (String)->Unit, changeDynamic: (Boolean)->Unit) {
         var page by rememberSaveable { mutableStateOf(3) }
+        var settings by rememberSaveable { mutableStateOf(false) }
         val holder = rememberSaveableStateHolder()
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Text("ConvertIt", style = MaterialTheme.typography.headlineMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { page = 3 }) { Text("转换") }
-                TextButton(onClick = { page = 0 }) { Text("拼接") }
-                TextButton(onClick = { page = 1 }) { Text("语音识别") }
-                TextButton(onClick = { page = 2 }) { Text("任务") }
+        val jobs by TaskCenter.jobs.collectAsState()
+        val pending = jobs.count { !it.finished }
+        val tabs = listOf(Destination(3,"转换",Icons.Default.Refresh),Destination(0,"拼接",Icons.Default.List),
+            Destination(1,"识别",Icons.Default.Edit),Destination(2,"任务",Icons.Default.Info))
+        BackHandler(page != 3) { page = 3 }
+        Scaffold(
+            topBar = { TopAppBar(title = { Text("ConvertIt · " + tabs.first { it.page == page }.label) },
+                actions = { IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings,"设置") } }) },
+            bottomBar = {
+                NavigationBar {
+                    tabs.forEach { tab ->
+                        NavigationBarItem(selected = page == tab.page,onClick = { page = tab.page },
+                            icon = { if (tab.page == 2 && pending > 0) BadgedBox(badge = { Badge { Text(pending.toString()) } }) { Icon(tab.icon,null) } else Icon(tab.icon,null) },
+                            label = { Text(tab.label) })
+                    }
+                }
             }
-            holder.SaveableStateProvider(page) { when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); 2 -> TaskPanel(); else -> MergePanel(true) } }
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp,vertical = 8.dp).imePadding()) {
+                holder.SaveableStateProvider(page) { when(page) { 0 -> MergePanel(); 1 -> SpeechPanel(); 2 -> TaskPanel(); else -> MergePanel(true) } }
+            }
         }
+        if (settings) AlertDialog(onDismissRequest = { settings = false }, title = { Text("外观设置") },
+            text = { Column {
+                listOf("system" to "跟随系统","light" to "浅色","dark" to "深色").forEach { (value,label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(theme == value,{changeTheme(value)}); Text(label) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("动态取色",Modifier.weight(1f)); Switch(dynamic,changeDynamic,enabled = Build.VERSION.SDK_INT >= 31) }
+            } },confirmButton = { TextButton(onClick = { settings = false }) { Text("完成") } })
     }
 
     @Composable private fun MergePanel(converting: Boolean = false) {
-        val sources = remember { mutableStateListOf<Uri>() }
+        val sources = rememberSaveable(saver = listSaver<SnapshotStateList<Uri>,String>(
+            save = { list -> list.take(1000).map { it.toString() } },
+            restore = { list -> list.map { Uri.parse(it) }.toMutableStateList() })) { mutableStateListOf<Uri>() }
         var format by rememberSaveable { mutableStateOf(AudioCore.MergeFormat.WAV) }
         var expanded by remember { mutableStateOf(false) }
         var name by rememberSaveable { mutableStateOf(if (converting) "converted" else "merged") }
@@ -78,8 +118,10 @@ class ToolsActivity : ComponentActivity() {
         var aacQuality by rememberSaveable { mutableStateOf(0) }
         var metadata by rememberSaveable { mutableStateOf(false) }
         var covers by rememberSaveable { mutableStateOf(false) }
-        val tags = remember { mutableStateMapOf<String,String>() }
-        var coverUri by remember { mutableStateOf<Uri?>(null) }
+        val tags = rememberSaveable(saver = listSaver<SnapshotStateMap<String,String>,String>(
+            save = { it.entries.flatMap { entry -> listOf(entry.key,entry.value) } },
+            restore = { values -> mutableStateMapOf<String,String>().apply { values.chunked(2).filter { it.size == 2 }.forEach { put(it[0],it[1]) } } })) { mutableStateMapOf<String,String>() }
+        var coverUri by rememberSaveable { mutableStateOf<Uri?>(null) }
         var info by remember { mutableStateOf<String?>(null) }
         var inspecting by remember { mutableStateOf(false) }
         val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -101,12 +143,12 @@ class ToolsActivity : ComponentActivity() {
         val jobs by TaskCenter.jobs.collectAsState()
         val kind = if (converting) "转换" else "拼接"
         val task = jobs.lastOrNull { it.kind == kind && !it.finished }
-        var destination by remember { mutableStateOf<Uri?>(null) }
+        var destination by rememberSaveable { mutableStateOf<Uri?>(null) }
         val scope = rememberCoroutineScope()
 
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { uri -> runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; if (uri !in sources) sources.add(uri) } }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { uri -> runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; if (sources.size < 1000 && uri !in sources) sources.add(uri) } }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }; destination = uri }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxSize(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (converting) TextButton(onClick = { startActivity(Intent(this@ToolsActivity, MainActivity::class.java)) }) { Text("旧版转换") }
             Button(onClick = { picker.launch(arrayOf("audio/*", "application/octet-stream")) }, enabled = task == null) { Text("添加音频") }
             LazyColumn(Modifier.weight(1f)) {
@@ -133,6 +175,7 @@ class ToolsActivity : ComponentActivity() {
             if (info != null) AlertDialog(onDismissRequest = { info = null },title = { Text("音频属性") },
                 text = { Text(info.orEmpty(),Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) },
                 confirmButton = { TextButton(onClick = { info = null }) { Text("关闭") } })
+            Text("已选择 ${sources.size} 个音频",style = MaterialTheme.typography.labelLarge)
             OutlinedTextField(name, { name = it }, label = { Text("输出文件名") }, enabled = task == null)
             Box {
                 OutlinedButton(onClick = { expanded = true }, enabled = task == null) { Text(format.name) }
@@ -187,6 +230,7 @@ class ToolsActivity : ComponentActivity() {
                     }
                 }, confirmButton = { TextButton(onClick = { advanced = false }, enabled = valid) { Text("确定") } })
             OutlinedButton(onClick = { folder.launch(null) }, enabled = task == null) { Text(if (destination == null) "选择导出目录（可选）" else "已选择目录") }
+            if (task != null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             Text(task?.status ?: jobs.lastOrNull { it.kind == kind }?.status.orEmpty())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = task == null && sources.size >= (if (converting) 1 else 2) && name.isNotBlank() && valid, onClick = {

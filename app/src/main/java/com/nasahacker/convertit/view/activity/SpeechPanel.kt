@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -20,22 +21,22 @@ import kotlinx.coroutines.withContext
 internal fun SpeechPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var source by remember { mutableStateOf<Uri?>(null) }
-    var engine by remember { mutableStateOf(SpeechCore.Engine.WHISPER) }
+    var source by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var engine by rememberSaveable { mutableStateOf(SpeechCore.Engine.WHISPER) }
     var backends by remember { mutableStateOf(emptyList<SpeechCore.Acceleration>()) }
-    var acceleration by remember { mutableStateOf(SpeechCore.Acceleration.AUTO) }
+    var acceleration by rememberSaveable { mutableStateOf(SpeechCore.Acceleration.AUTO) }
     LaunchedEffect(engine) { backends = withContext(Dispatchers.IO) { SpeechCore.available(engine) }; if (acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO }
-    var language by remember { mutableStateOf(SpeechCore.Language.AUTO) }
-    var format by remember { mutableStateOf(SpeechCore.Format.TXT) }
-    var modelId by remember { mutableStateOf("") }
+    var language by rememberSaveable { mutableStateOf(SpeechCore.Language.AUTO) }
+    var format by rememberSaveable { mutableStateOf(SpeechCore.Format.TXT) }
+    var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
-    var threads by remember { mutableStateOf("4") }
+    var threads by rememberSaveable { mutableStateOf("4") }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     val jobs by TaskCenter.jobs.collectAsState()
     val task = jobs.lastOrNull { it.kind == "识别" && !it.finished }
     val transcripts = jobs.filter { it.kind == "识别" && it.output?.format != null }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val latest = transcripts.firstOrNull { it.id == selectedId } ?: transcripts.lastOrNull()
     var exporting by remember { mutableStateOf(false) }
     var resultFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
@@ -99,6 +100,7 @@ internal fun SpeechPanel() {
             }) { Text("开始识别") }
             OutlinedButton(enabled = task != null, onClick = { task?.let { TaskCenter.cancel(it.id) } }) { Text("取消") }
         }
+        if (task != null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Text(task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() })
         if (transcripts.isNotEmpty()) Choice("历史结果", transcripts.map { it.id }, latest?.id.orEmpty(), !busy) { selectedId = it }
         OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)

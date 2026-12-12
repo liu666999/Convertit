@@ -11,13 +11,14 @@ import com.nasahacker.convertit.nativecore.TaskCenter
 
 @Composable internal fun TaskPanel() {
     val jobs by TaskCenter.jobs.collectAsState()
-    Column {
+    Column(Modifier.fillMaxSize()) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("任务中心", style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = { TaskCenter.cancelAll() }, enabled = jobs.any { !it.finished }) { Text("全部取消") }
             TextButton(onClick = { TaskCenter.clearFinished() }) { Text("清除已结束") }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("运行及等待：${jobs.count { !it.finished }} · 已结束：${jobs.count { it.finished }}")
+        LazyColumn(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(jobs.reversed(), key = { it.id }) { job ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
