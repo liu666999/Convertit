@@ -63,6 +63,7 @@ internal fun SpeechPanel() {
         Text(source?.lastPathSegment ?: "尚未选择音频")
         Choice("识别引擎", SpeechCore.Engine.values().toList(), engine, !busy) { engine = it }
         ModelImportPanel(engine, !busy) { revision++ }
+        ModelDownloadPanel(engine, modelId, !busy) { revision++ }
         if (models.isEmpty()) Text("当前引擎没有已安装模型，请先导入模型")
         else Choice("模型", models, modelId, !busy) { modelId = it }
         Choice("语言", SpeechCore.Language.values().toList(), language, !busy) { language = it }
