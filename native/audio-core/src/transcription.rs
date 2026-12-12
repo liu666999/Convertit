@@ -117,3 +117,46 @@ mod pcm_tests{
 
 #[cfg(feature="whisper")]
 pub mod whisper;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum EngineKind { Whisper, SherpaOnnx }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Language { Auto, Chinese, English }
+impl Language {
+    pub fn code(self)->&'static str{match self{Self::Auto=>"auto",Self::Chinese=>"zh",Self::English=>"en"}}
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum RecognitionError { InvalidArgument, Cancelled, BackendUnavailable, Backend(String), InvalidTimeline }
+/// Offline recognizers consume normalized 16 kHz mono PCM. Implementations
+/// own model resources and must not retain the borrowed input or callback.
+pub trait Recognizer {
+    fn kind(&self)->EngineKind;
+    fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,language:Language,
+        threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>;
+}
+#[cfg(feature="whisper")]
+impl Recognizer for whisper::Context {
+    fn kind(&self)->EngineKind{EngineKind::Whisper}
+    fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,language:Language,
+        threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
+        self.recognize(pcm,offset_ms,language.code(),threads,keep_going).map_err(|e|match e{
+            whisper::Error::Cancelled=>RecognitionError::Cancelled,
+            whisper::Error::InvalidArgument=>RecognitionError::InvalidArgument,
+            other=>RecognitionError::Backend(format!("{other:?}")),
+        })
+    }
+}
+/// Explicit capability reporting: a planned backend is never reported as available.
+pub fn compiled_backend(kind:EngineKind)->bool{
+    match kind{EngineKind::Whisper=>cfg!(feature="whisper"),EngineKind::SherpaOnnx=>false}
+}
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+    #[test]
+    fn reports_compiled_backends(){
+        assert_eq!(compiled_backend(EngineKind::Whisper),cfg!(feature="whisper"));
+        assert!(!compiled_backend(EngineKind::SherpaOnnx));
+        assert_eq!(Language::Chinese.code(),"zh");
+    }
+}
