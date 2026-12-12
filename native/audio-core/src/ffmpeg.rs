@@ -2559,6 +2559,7 @@ pub fn concatenate_pcm(
                     return Err(DecodeError::Interrupted);
                 }
                 total = next;
+                record_progress_frames(frames,rate);
                 remaining -= frames;
             }
         }
@@ -2944,5 +2945,80 @@ impl ConcatenationEngine {
         if !keep_going(){return Err(cancelled());}
         let actual=publish_unique_output(&temp,output).map_err(io)?;
         Ok((actual,frames))
+    }
+}
+
+
+impl ConcatenationEngine {
+    pub fn concatenate_with_progress(inputs:&[&str],output:&std::path::Path,target:ConversionTarget,
+        gap_frames:u64,mut keep_going:impl FnMut()->bool,mut notify:impl FnMut(ConversionProgress))
+        ->Result<(std::path::PathBuf,u64),ConversionError>{
+        let active=PROGRESS_COUNTER.with(|s|{let mut s=s.borrow_mut();if s.is_some(){true}else{*s=Some(ProgressCounter{frames:0,rate:0});false}});
+        if active{return Err(ConversionError::Audio(WavError::InvalidArgument));}
+        let _guard=ProgressGuard;
+        let start=std::time::Instant::now();
+        notify(progress_snapshot(ProgressPhase::Preparing,None,start.elapsed()));
+        let rate=match &target{
+            ConversionTarget::Wav(o)=>o.sample_rate,
+            ConversionTarget::Flac(o)=>o.sample_rate,
+            ConversionTarget::Mp3{rate,..}=>Some(*rate),
+            ConversionTarget::Lossy{options,..}=>Some(options.sample_rate),
+        };
+        let total=rate.filter(|r|*r>0).and_then(|r|{
+            let clips=inputs.iter().try_fold(0u64,|sum,path|sum.checked_add(probe_source(path).ok()?.audio.duration_us?))?;
+            let gaps=u128::from(gap_frames)*(inputs.len().saturating_sub(1) as u128);
+            let us=u64::try_from(gaps.checked_mul(1000000)?/u128::from(r)).ok()?;
+            clips.checked_add(us)
+        });
+        let mut last=std::time::Instant::now();
+        let mut cancelled=false;
+        let result=Self::concatenate(inputs,output,target,gap_frames,||{
+            if !keep_going(){cancelled=true;return false;}
+            if last.elapsed()>=std::time::Duration::from_millis(100){
+                notify(progress_snapshot(ProgressPhase::Processing,total,start.elapsed()));
+                last=std::time::Instant::now();
+            }
+            true
+        });
+        notify(progress_snapshot(if result.is_ok(){ProgressPhase::Completed}else if cancelled{ProgressPhase::Cancelled}else{ProgressPhase::Failed},total,start.elapsed()));
+        result
+    }
+}
+
+#[cfg(test)]
+mod concatenation_engine_tests {
+    use super::*;
+    #[test]
+    fn mixed_layout_rate_unique_output_and_progress(){
+        let dir=std::env::temp_dir().join(format!("convertit-concat-engine-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup=OutputStage(dir.clone());
+        let a=dir.join("a.wav");
+        let b=dir.join("b.wav");
+        for (path,rate,channels,value) in [(&a,16000u32,1u32,8192i16),(&b,48000,2,-8192)]{
+            let samples=rate/10*channels;
+            let mut wav=wav_header(rate,channels,samples*2).to_vec();
+            for _ in 0..samples{wav.extend_from_slice(&value.to_le_bytes());}
+            std::fs::write(path,wav).unwrap();
+        }
+        let inputs=[a.to_str().unwrap(),b.to_str().unwrap()];
+        let target=||ConversionTarget::Wav(PrecisionWavOptions{sample_rate:Some(48000),layout:ChannelLayout::standard(2),depth:Some(WavDepth::F64),quality:ResampleQuality::Standard,dither:Dither::Off});
+        let out=dir.join("merged.wav");
+        std::fs::write(&out,b"existing").unwrap();
+        let mut progress=Vec::new();
+        let (actual,frames)=ConcatenationEngine::concatenate_with_progress(&inputs,&out,target(),480,||true,|p|progress.push(p)).ok().unwrap();
+        assert_ne!(actual,out);
+        assert_eq!(std::fs::read(&out).unwrap(),b"existing");
+        assert_eq!(frames,10080);
+        assert_eq!(progress.first().unwrap().phase,ProgressPhase::Preparing);
+        let last=progress.last().unwrap();
+        assert_eq!(last.phase,ProgressPhase::Completed);
+        assert_eq!(last.processed_us,210000);
+        assert_eq!(last.percent,Some(100));
+        let mut calls=0;
+        let cancelled=dir.join("cancelled.wav");
+        assert!(ConcatenationEngine::concatenate(&inputs,&cancelled,target(),480,||{calls+=1;calls<5}).is_err());
+        assert!(!cancelled.exists());
+        assert!(!std::fs::read_dir(&dir).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".convertit-output-")));
     }
 }
