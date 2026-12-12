@@ -11,7 +11,10 @@ impl Drop for Decoder {
 }
 fn invalid(msg: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, msg) }
 
-pub fn decode_wav(mut input: impl Read, mut output: impl Write + Seek) -> io::Result<()> {
+pub fn decode_wav(input: impl Read, output: impl Write + Seek) -> io::Result<()> {
+    decode_wav_cancelable(input,output,||true)
+}
+pub fn decode_wav_cancelable(mut input: impl Read, mut output: impl Write + Seek, mut keep_going: impl FnMut()->bool) -> io::Result<()> {
     let mut first = [0; 1];
     input.read_exact(&mut first)?;
     if first[0] == b'#' {
@@ -41,6 +44,7 @@ pub fn decode_wav(mut input: impl Read, mut output: impl Write + Seek) -> io::Re
     let mut packet = [0u8;1024];
     let mut pcm = [0i16;2400];
     loop {
+        if !keep_going(){return Err(io::Error::new(io::ErrorKind::Interrupted,"SILK conversion cancelled"));}
         if input.read(&mut first)? == 0 { break; }
         let mut second = [0;1];
         input.read_exact(&mut second)?;
