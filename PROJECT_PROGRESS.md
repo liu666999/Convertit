@@ -89,3 +89,6 @@ Finish current regression/licensing gates; implement streaming concatenation cor
 
 ## Feature integration checkpoint (2026-12-12)
 Source implementation, not a release certification. Latest code integrates conversion and concatenation, metadata and artwork editing, offline Whisper/SenseVoice, persistent FIFO jobs, model downloads, optional Vulkan and experimental externally supplied QNN, and Material Expressive navigation. Legacy UI conversion now calls Rust; MobileFFmpeg dependency removed. ARM64 unified build is the delivery target; CPU/Vulkan variants remain manual. Android share import and external playback/share of results added. Old Android requires a selected SAF output folder in Compose. Remaining: compile and regression tests, model digest verification against upstream, device inference, English localization, licenses, legacy compatibility and QNN runtime. Do not distribute until verified.
+
+## Unified verification gate
+The unified workflow now runs once on changes to its own definition on the integration branch, or manually. Kotlin/Compose compilation and JVM tests run in parallel with the native ARM64 APK build. Push-triggered verification uses Vulkan; manual dispatch may disable it. Native dependency caching and final APK ELF/ZIP checks are enabled. No successful build or device test is implied by this configuration.
