@@ -2554,3 +2554,103 @@ mod concatenate_tests {
         assert!(pcm[400..].iter().all(|x| (*x + 0.25).abs() < 1e-9));
     }
 }
+
+
+/// Write a single WAV/RF64 from normalized clips. Existing files are never overwritten.
+/// Auto dither is conservative for mixed sources: apply TPDF to integer output.
+pub fn concatenate_wav(
+    inputs: &[&str], output: &std::path::Path, rate: u32, layout: ChannelLayout,
+    depth: WavDepth, dither: Dither, quality: ResampleQuality, gap_frames: u64,
+    mut keep_going: impl FnMut() -> bool,
+) -> Result<u64, WavError> {
+    use std::{fs::OpenOptions, io::{BufWriter, Write, Seek, SeekFrom}};
+    if inputs.len() < 2 || !(8000..=768000).contains(&rate)
+        || ChannelLayout::from_mask(u64::from(layout.mask)).is_none() {
+        return Err(WavError::InvalidArgument);
+    }
+    if !keep_going() { return Err(WavError::Decode(DecodeError::Interrupted)); }
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    check_space(parent, 128)?;
+    let file = OpenOptions::new().write(true).create_new(true).open(output).map_err(WavError::Io)?;
+    let result = (|| {
+        let mut w = BufWriter::new(file);
+        w.write_all(&precision_layout_header(rate, layout, depth, 0)).map_err(WavError::Io)?;
+        let mut size = 0u64;
+        let mut next_check = 0u64;
+        let mut error = None;
+        let mut bytes = Vec::with_capacity(32768);
+        let mut noise = match dither {
+            Dither::Tpdf { seed } | Dither::Auto { seed } if !depth.float() =>
+                Some(Noise(if seed == 0 { 1 } else { seed })),
+            _ => None,
+        };
+        let frames = concatenate_pcm(inputs, rate, layout, quality, gap_frames, |pcm| {
+            for chunk in pcm.chunks(4096) {
+                bytes.clear();
+                for &x in chunk {
+                    depth.append(if let Some(n) = noise.as_mut() { x + n.tpdf(depth.bits()) } else { x }, &mut bytes);
+                }
+                let Some(next) = size.checked_add(bytes.len() as u64).filter(|n| *n <= u64::MAX - 128) else {
+                    error = Some(WavError::TooLarge); return false;
+                };
+                if size >= next_check {
+                    if let Err(e) = check_space(parent, bytes.len() as u64 + 128) { error = Some(e); return false; }
+                    next_check = size.saturating_add(1024 * 1024);
+                }
+                if let Err(e) = w.write_all(&bytes) { error = Some(WavError::Io(e)); return false; }
+                size = next;
+            }
+            true
+        }, &mut keep_going);
+        if let Some(e) = error { return Err(e); }
+        let frames = frames.map_err(WavError::Decode)?;
+        if frames == 0 { return Err(WavError::InvalidArgument); }
+        if !keep_going() { return Err(WavError::Decode(DecodeError::Interrupted)); }
+        if size & 1 != 0 { w.write_all(&[0]).map_err(WavError::Io)?; }
+        w.seek(SeekFrom::Start(0)).map_err(WavError::Io)?;
+        w.write_all(&precision_layout_header(rate, layout, depth, size)).map_err(WavError::Io)?;
+        w.flush().map_err(WavError::Io)?;
+        Ok(frames)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(output); }
+    result
+}
+
+#[cfg(test)]
+mod concatenate_wav_tests {
+    use super::*;
+    #[test]
+    fn exports_float_wav_and_cleans_failed_output() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("convertit-concat-wav-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(dir.clone());
+        let a = dir.join("a.wav");
+        let out = dir.join("out.wav");
+        let bad = dir.join("bad.wav");
+        let mut f = std::fs::File::create(&a).unwrap();
+        f.write_all(&wav_header(16000, 1, 640)).unwrap();
+        for _ in 0..320 { f.write_all(&8192i16.to_le_bytes()).unwrap(); }
+        drop(f);
+        let input = a.to_str().unwrap();
+        let layout = ChannelLayout::standard(1).unwrap();
+        assert_eq!(concatenate_wav(&[input,input], &out, 16000, layout, WavDepth::F64,
+            Dither::Off, ResampleQuality::Standard, 80, || true).unwrap(), 720);
+        let mut pcm = Vec::new();
+        decode_f64_quality(out.to_str().unwrap(),16000,layout,ResampleQuality::Standard,
+            |x| { pcm.extend_from_slice(x); true }).unwrap();
+        assert_eq!(pcm.len(),720);
+        assert!(pcm[..320].iter().all(|x| (*x-0.25).abs()<1e-9));
+        assert!(pcm[320..400].iter().all(|x| *x==0.0));
+        assert!(pcm[400..].iter().all(|x| (*x-0.25).abs()<1e-9));
+        let original = std::fs::read(&out).unwrap();
+        assert!(concatenate_wav(&[input,input], &out,16000,layout,WavDepth::I16,
+            Dither::Off,ResampleQuality::Standard,0,||true).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(),original);
+        assert!(concatenate_wav(&[input,dir.join("missing.wav").to_str().unwrap()], &bad,16000,layout,WavDepth::I16,
+            Dither::Off,ResampleQuality::Standard,0,||true).is_err());
+        assert!(!bad.exists());
+    }
+}
