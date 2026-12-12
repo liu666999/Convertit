@@ -26,7 +26,7 @@ static int emit(SwrContext *swr, AVFrame *frame, int channels, enum AVSampleForm
     return n;
 }
 
-static int decode(const char *path, int rate, int channels, enum AVSampleFormat format, Sink sink) {
+static int decode(const char *path, int rate, int channels, enum AVSampleFormat format, Sink sink, uint64_t mask) {
     if (!path || (!sink.s16 && !sink.f64) || rate < 8000 || rate > (format == AV_SAMPLE_FMT_DBL ? 768000 : 192000) || channels < 1 || channels > (format == AV_SAMPLE_FMT_DBL ? 8 : 2))
         return AVERROR(EINVAL);
     AVFormatContext *fmt = NULL;
@@ -48,7 +48,8 @@ static int decode(const char *path, int rate, int channels, enum AVSampleFormat 
     if ((ret = avcodec_parameters_to_context(dec, fmt->streams[stream]->codecpar)) < 0) goto done;
     if ((ret = avcodec_open2(dec, codec, NULL)) < 0) goto done;
     static const uint64_t masks[] = {0, 0x4, 0x3, 0xb, 0x33, 0x607, 0x60f, 0x70f, 0x63f};
-    if ((ret = av_channel_layout_from_mask(&layout, masks[channels])) < 0) goto done;
+    if ((ret = av_channel_layout_from_mask(&layout, mask ? mask : masks[channels])) < 0) goto done;
+    if (layout.nb_channels != channels) { ret = AVERROR(EINVAL); goto done; }
     int eof = 0;
     while (!eof) {
         ret = av_read_frame(fmt, pkt);
@@ -84,8 +85,13 @@ done:
 }
 
 int convertit_decode_pcm(const char *path, int rate, int channels, pcm_sink sink, void *opaque) {
-    return decode(path, rate, channels, AV_SAMPLE_FMT_S16, (Sink){.s16=sink,.opaque=opaque});
+    return decode(path, rate, channels, AV_SAMPLE_FMT_S16, (Sink){.s16=sink,.opaque=opaque}, 0);
 }
 int convertit_decode_f64(const char *path, int rate, int channels, double_sink sink, void *opaque) {
-    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque});
+    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, 0);
+}
+
+int convertit_decode_f64_layout(const char *path, int rate, int channels, uint64_t mask, double_sink sink, void *opaque) {
+    if (!mask || (mask & ~UINT64_C(0x3ffff))) return AVERROR(EINVAL);
+    return decode(path, rate, channels, AV_SAMPLE_FMT_DBL, (Sink){.f64=sink,.opaque=opaque}, mask);
 }
