@@ -15,6 +15,7 @@ ffmpeg = []
 whisper = []
 whisper-vulkan = ["whisper"]
 sherpa = []
+sherpa-qnn = ["sherpa"]
 
 [build-dependencies]
 cc = "1"

@@ -255,7 +255,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
-        if preference==1 || preference==2 {return Err("QNN runtime unavailable".into());}
+        if matches!(preference,1|2) && engine!=1 {return Err("QNN requires Sherpa".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
         let mut selected=4i32;
         let mut backend:Box<dyn Recognizer>=match engine{
@@ -274,7 +274,14 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
                 Box::new(context.map_err(|e|format!("{e:?}"))?)
             },
             #[cfg(feature="sherpa")]
-            1=>Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?),
+            1=>{
+                if matches!(preference,1|2){
+                    #[cfg(feature="sherpa-qnn")]
+                    {let c=sherpa::Context::open_qnn(&model,&tokens,language,threads as u32,preference).map_err(|e|format!("{e:?}"))?;selected=preference;Box::new(c)}
+                    #[cfg(not(feature="sherpa-qnn"))]
+                    {return Err("QNN runtime not compiled".into());}
+                }else{Box::new(sherpa::Context::open(&model,&tokens,language,threads as u32).map_err(|e|format!("{e:?}"))?)}
+            },
             _=>return Err("Backend unavailable".into()),
         };
         env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
@@ -299,5 +306,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_capab
     if (engine==0 && cfg!(feature="whisper")) || (engine==1 && cfg!(feature="sherpa")) {flags|=1;}
     #[cfg(feature="whisper-vulkan")]
     if engine==0 && std::panic::catch_unwind(whisper::vulkan_device_count).unwrap_or(0)>0 {flags|=2;}
+    #[cfg(feature="sherpa-qnn")]
+    if engine==1{flags|=sherpa::qnn_flags()<<2;}
     flags
 }

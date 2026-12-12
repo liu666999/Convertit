@@ -4,6 +4,10 @@ use std::ffi::{c_char,c_void,CStr,CString};
 use std::ptr::NonNull;
 extern "C" {
     fn convertit_sherpa_open(model:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32)->*mut c_void;
+    #[cfg(feature="sherpa-qnn")]
+    fn convertit_sherpa_qnn_flags()->i32;
+    #[cfg(feature="sherpa-qnn")]
+    fn convertit_sherpa_qnn_open(model:*const c_char,tokens:*const c_char,language:*const c_char,threads:i32,backend:i32)->*mut c_void;
     fn convertit_sherpa_close(p:*mut c_void);
     fn convertit_sherpa_run(p:*mut c_void,pcm:*const f32,n:i32,sink:extern "C" fn(*mut c_void,*const c_char)->i32,opaque:*mut c_void)->i32;
 }
@@ -17,7 +21,23 @@ extern "C" fn collect(p:*mut c_void,text:*const c_char)->i32{
         Ok::<(),()>(())
     })){Ok(Ok(()))=>0,_=>-1}
 }
+pub fn qnn_flags()->i32{
+    #[cfg(feature="sherpa-qnn")]
+    {unsafe{convertit_sherpa_qnn_flags()}}
+    #[cfg(not(feature="sherpa-qnn"))]
+    {0}
+}
 impl Context{
+    #[cfg(feature="sherpa-qnn")]
+    pub fn open_qnn(model:&str,tokens:&str,language:Language,threads:u32,backend:i32)->Result<Self,RecognitionError>{
+        let flag=match backend{1=>1,2=>2,_=>return Err(RecognitionError::InvalidArgument)};
+        if qnn_flags()&flag==0{return Err(RecognitionError::BackendUnavailable);}
+        if !(1..=64).contains(&threads)||!std::path::Path::new(model).is_file()||!std::path::Path::new(tokens).is_file(){return Err(RecognitionError::InvalidArgument);}
+        let m=CString::new(model).map_err(|_|RecognitionError::InvalidArgument)?;
+        let t=CString::new(tokens).map_err(|_|RecognitionError::InvalidArgument)?;
+        let l=CString::new(language.code()).unwrap();
+        NonNull::new(unsafe{convertit_sherpa_qnn_open(m.as_ptr(),t.as_ptr(),l.as_ptr(),threads as i32,backend)}).map(Self).ok_or_else(||RecognitionError::Backend("QNN model initialization failed; model or runtime may be incompatible".into()))
+    }
     pub fn open(model:&str,tokens:&str,language:Language,threads:u32)->Result<Self,RecognitionError>{
         if !(1..=64).contains(&threads)||!std::path::Path::new(model).is_file()||!std::path::Path::new(tokens).is_file(){return Err(RecognitionError::InvalidArgument);}
         let m=CString::new(model).map_err(|_|RecognitionError::InvalidArgument)?;

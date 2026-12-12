@@ -39,7 +39,14 @@ fn main() {
     if env::var_os("CARGO_FEATURE_SHERPA").is_some() {
         let prefix=PathBuf::from(env::var_os("SHERPA_PREFIX").expect("Set SHERPA_PREFIX to target-specific shared Sherpa-ONNX installation"));
         println!("cargo:rerun-if-changed=sherpa_bridge.c");
-        cc::Build::new().include(prefix.join("include")).file("sherpa_bridge.c").compile("convertit_sherpa_bridge");
+        println!("cargo:rerun-if-changed=sherpa_qnn_bridge.cpp");
+        if env::var_os("CARGO_FEATURE_SHERPA_QNN").is_some(){
+            cc::Build::new().cpp(true).std("c++17").include(prefix.join("include")).include(prefix.join("include/onnxruntime")).file("sherpa_qnn_bridge.cpp").compile("convertit_sherpa_bridge");
+            println!("cargo:rustc-link-lib=dylib=onnxruntime");
+            println!("cargo:rustc-link-lib=dl");
+        }else{
+            cc::Build::new().include(prefix.join("include")).file("sherpa_bridge.c").compile("convertit_sherpa_bridge");
+        }
         println!("cargo:rustc-link-search=native={}",prefix.join("lib").display());
         println!("cargo:rustc-link-lib=dylib=sherpa-onnx-c-api");
     }

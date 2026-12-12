@@ -14,7 +14,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 test -f "$SHERPA_ONNXRUNTIME_INCLUDE_DIR/onnxruntime_cxx_api.h"
 test -f "$SHERPA_ONNXRUNTIME_INCLUDE_DIR/onnxruntime_c_api.h"
 test -f "$ndk/build/cmake/android.toolchain.cmake"
-for backend in htp gpu; do
+for backend in ${QNN_BACKENDS:-htp gpu}; do
   python3 "$script_dir/check-qnn-runtime.py" "$SHERPA_ONNXRUNTIME_LIB_DIR" "$backend"
 done
 python3 "$script_dir/prepare-qnn-sherpa.py" "$source_dir"
@@ -32,5 +32,8 @@ cmake -S "$source_dir" -B "$build" \
 cmake --build "$build" --parallel "${JOBS:-2}"
 cmake --install "$build"
 test -f "$prefix/lib/libsherpa-onnx-c-api.so"
+mkdir -p "$prefix/include/onnxruntime"
+cp -a "$SHERPA_ONNXRUNTIME_INCLUDE_DIR"/. "$prefix/include/onnxruntime/"
+cp -L "$SHERPA_ONNXRUNTIME_LIB_DIR/libonnxruntime.so" "$prefix/lib/"
 readelf -d "$prefix/lib/libsherpa-onnx-c-api.so"
 echo "Experimental build complete; device inference and packaged dependencies still require verification."

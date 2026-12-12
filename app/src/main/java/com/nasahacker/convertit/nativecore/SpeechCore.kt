@@ -14,6 +14,8 @@ object SpeechCore {
         buildList {
             if (flags and 1 != 0) { add(Acceleration.AUTO); add(Acceleration.CPU) }
             if (flags and 2 != 0) add(Acceleration.VULKAN)
+            if (flags and 4 != 0) add(Acceleration.QNN_HTP)
+            if (flags and 8 != 0) add(Acceleration.QNN_GPU)
         }
     } catch (_: LinkageError) { emptyList() }
     interface Callback {
