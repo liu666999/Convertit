@@ -154,8 +154,8 @@ object SpeechProcess {
             var disconnected = false
             while (true) {
                 val now = SystemClock.elapsedRealtime()
-                if (!remote.isBinderAlive) throw WorkerLost(timeoutReason ?: "独立语音推理进程已退出")
-                if (cancelAt == 0L) {
+                if (!remote.isBinderAlive && events.isEmpty()) throw WorkerLost(timeoutReason ?: "独立语音推理进程已退出")
+                if (cancelAt == 0L && remote.isBinderAlive) {
                     timeoutReason = when {
                         disconnected -> "语音推理服务连接已断开"
                         interrupted || callback?.keepGoing() == false -> null
@@ -169,7 +169,7 @@ object SpeechProcess {
                         send(CANCEL)
                     }
                 }
-                if (cancelAt != 0L && !terminateSent && now - cancelAt > 10000) {
+                if (cancelAt != 0L && !terminateSent && now - cancelAt > 10000 && remote.isBinderAlive) {
                     terminateSent = true
                     send(TERMINATE)
                 }

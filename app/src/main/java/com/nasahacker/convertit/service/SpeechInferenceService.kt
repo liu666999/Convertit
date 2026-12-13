@@ -34,7 +34,10 @@ class SpeechInferenceService : Service() {
             }
         }
         var heartbeat: ScheduledFuture<*>? = null
-        var cancellationDeadline: ScheduledFuture<*>? = null
+        private var cancellationDeadline: ScheduledFuture<*>? = null
+        @Synchronized fun scheduleTermination(executor: java.util.concurrent.ScheduledExecutorService) {
+            if (!finished) cancellationDeadline = executor.schedule({ terminateIfRunning() },10,TimeUnit.SECONDS)
+        }
         @Synchronized fun finish() {
             finished = true
             heartbeat?.cancel(false)
@@ -77,7 +80,7 @@ class SpeechInferenceService : Service() {
             if (running.reply.binder != reply.binder) return
             if (running.cancelled.compareAndSet(false,true)) {
                 // Independent of native worker and main handler after cancellation is accepted.
-                running.cancellationDeadline = terminator.schedule({ running.terminateIfRunning() },10,TimeUnit.SECONDS)
+                running.scheduleTermination(terminator)
             }
             if (msg.what == SpeechProcess.TERMINATE) {
                 Log.w("ConvertItSpeech","Terminating unresponsive inference process on client request")
@@ -255,8 +258,8 @@ class SpeechInferenceService : Service() {
         terminator.shutdownNow()
         worker.shutdown()
         super.onDestroy()
-        // This private service owns the entire native session lifetime. Never leave
-        // native GPU globals or model caches resident after its final unbind.
-        Process.killProcess(Process.myPid())
+        // Normal idle unbind must not kill a process that may be rebound immediately.
+        // SpeechCore owns its bounded idle native-session cleanup. Failed Vulkan
+        // sessions and changed profiles use the explicit retirement handshake.
     }
 }
