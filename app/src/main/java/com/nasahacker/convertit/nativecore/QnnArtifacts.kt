@@ -20,8 +20,9 @@ object QnnArtifacts {
     fun cacheDirectory(context: Context,model: SpeechModels.Installed,request: SpeechRequest,active: ()->Boolean): File? {
         if (!request.qnn.graphCache || request.acceleration != SpeechCore.Acceleration.QNN_HTP) return null
         val md = MessageDigest.getInstance("SHA-256")
-        val appVersion = context.packageManager.getPackageInfo(context.packageName,0).versionName
-        val identity = listOf("ctx-v1","qnn-2.52.0","ort-1.29.0",Build.FINGERPRINT,Build.HARDWARE,appVersion,
+        val packageInfo = context.packageManager.getPackageInfo(context.packageName,0)
+        val appVersion = packageInfo.versionName
+        val identity = listOf("ctx-v2","qnn-2.52.0","ort-1.29.0",Build.FINGERPRINT,Build.HARDWARE,appVersion,packageInfo.lastUpdateTime.toString(),
             request.engine.name,request.language.name,request.threads.toString(),request.qnn.nativeFlags(request.acceleration).toString())
         identity.forEach { md.update(it.orEmpty().toByteArray(Charsets.UTF_8)); md.update(0.toByte()) }
         val files = listOfNotNull(model.model,model.tokens,File(model.model.parentFile,"decoder.onnx").takeIf { request.engine == SpeechCore.Engine.WHISPER_ONNX })
@@ -40,8 +41,14 @@ object QnnArtifacts {
             md.update(fileDigest.digest())
         }
         val directory = File(root(context),sha(md))
-        root(context).listFiles().orEmpty().filter { it.isDirectory && it != directory }
-            .sortedByDescending { it.lastModified() }.drop(3).forEach { it.deleteRecursively() }
+        val expired = root(context).listFiles().orEmpty().filter { it.isDirectory && it != directory }
+            .sortedByDescending { it.lastModified() }.drop(3)
+        // Cached ORT sessions may still own files in an old graph directory.
+        // Release the idle native session before removing any graph directories.
+        if (expired.isNotEmpty()) {
+            SpeechProcess.releaseSession(context)
+            expired.forEach { it.deleteRecursively() }
+        }
         if (!directory.isDirectory && !directory.mkdirs()) return null
         directory.setLastModified(System.currentTimeMillis())
         return directory
@@ -57,8 +64,9 @@ object QnnArtifacts {
     fun summarize(dir: File): String {
         data class Counts(var events: Long = 0,var micros: Double = 0.0)
         val providers = linkedMapOf<String,Counts>()
+        val files = dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }
         var incomplete = false
-        for(file in dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }) {
+        for(file in files) {
             if(file.length()>64L*1024*1024) { incomplete=true; continue }
             try {
                 // Stream event objects rather than allocating the entire profile and JSON tree.
@@ -98,11 +106,19 @@ object QnnArtifacts {
                 local.forEach { (provider,count) -> providers.getOrPut(provider){Counts()}.apply { events+=count.events; micros+=count.micros } }
             } catch(_: Exception) { incomplete=true }
         }
-        if(providers.isEmpty()) return "诊断：未取得可用算子执行事件"
+        if(providers.isEmpty()) return "诊断：未取得可用算子执行事件，无法确认硬件执行"+if(incomplete) "（日志不完整）" else ""
         val entries = providers.entries.joinToString(" / ") { (name,value) ->
             val label = when(name) { "QNNExecutionProvider" -> "QNN"; "CPUExecutionProvider" -> "CPU"; else -> name }
             "%s %d次 %.1fms".format(java.util.Locale.ROOT,label,value.events,value.micros/1000.0)
         }
-        return "算子事件 "+entries+if(incomplete) "（部分日志）" else ""
+        val qnnEvents = providers["QNNExecutionProvider"]?.events ?: 0
+        val cpuEvents = providers["CPUExecutionProvider"]?.events ?: 0
+        val observation = when {
+            qnnEvents > 0 && cpuEvents > 0 -> "观察到 QNN 与 CPU 执行事件"
+            qnnEvents > 0 -> "观察到 QNN 执行事件"
+            cpuEvents > 0 -> "仅观察到 CPU 事件，尚未证实硬件执行"
+            else -> "未观察到 QNN 执行事件"
+        }
+        return "ORT 算子事件 "+entries+" · "+observation+if(incomplete) "（部分日志）" else ""
     }
 }

@@ -106,6 +106,8 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                     })
                 stage = ""; runtime = ""
                 if (profile != null) diagnostics = listOf(diagnostics,QnnArtifacts.summarize(profile)).filter { it.isNotBlank() }.joinToString(" · ")
+                else if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU))
+                    diagnostics = listOf(diagnostics,"QNN 会话已选择；未启用 ORT 算子诊断，实际硬件执行尚未验证").filter { it.isNotBlank() }.joinToString(" · ")
                 transcript
                 } catch (e: SpeechProcess.WorkerLost) {
                     workerLost = true

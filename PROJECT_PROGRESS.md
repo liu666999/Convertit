@@ -196,3 +196,7 @@ Audit follow-up: supersedes the unconditional idle-service process termination a
 
 ## Source audit batch 2: packaging and build cache (2026-12-13)
 Centralize ELF header and LOAD alignment validation; verify defined dynamic JNI exports, Vulkan linkage and DSP asset headers. Verify QNN prefixes on cache hits. Tie Whisper prefix cache to patch content and QNN prefix cache to validation scripts; make Cargo relink on native library changes. Add synthetic-header and dynamic-export parser tests. No runtime replacement, compilation or device verification initiated.
+
+
+## Source audit batch 3: QNN runtime and cleanup (2026-12-13)
+Contain Sherpa C++ destructor/stream/result cleanup exceptions before the Rust boundary; on uncertain native cleanup state explicitly abort the isolated worker rather than reuse it. The unpatched prebuilt CPU C bridge remains protected by process isolation, not C++ catch. Log ORT QNN provider absence and dlopen failures and DSP asset configuration. Graph cache key v2 incorporates app installation update time to avoid reuse across same-version APK updates; release retained native sessions before evicting graph directories. ORT profile summary distinguishes observed QNN/CPU events and incomplete/no evidence, and ordinary QNN results explicitly state that session selection does not establish hardware execution. Keep mixed/strict policies and model files unchanged. No compile or device test initiated.

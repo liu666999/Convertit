@@ -7,6 +7,16 @@
 #include <string>
 #include <exception>
 #include <stdio.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+static void qnn_probe_log(const char *message) {
+#ifdef __ANDROID__
+    __android_log_write(ANDROID_LOG_WARN,"ConvertItQnn",message?message:"Unknown QNN probe error");
+#else
+    fprintf(stderr,"%s\n",message?message:"Unknown QNN probe error");
+#endif
+}
 
 // Flags: bit 0 = strict, bits 1-2 = precision, bits 3-5 = HTP performance.
 static std::string qnn_provider(int backend,int policy) {
@@ -26,14 +36,22 @@ int convertit_sherpa_qnn_configure(const char *path) {
 int convertit_sherpa_qnn_flags() {
     try {
         auto providers = Ort::GetAvailableProviders();
-        if (std::find(providers.begin(),providers.end(),"QNNExecutionProvider")==providers.end()) return 0;
+        if (std::find(providers.begin(),providers.end(),"QNNExecutionProvider")==providers.end()) {
+            qnn_probe_log("ORT does not advertise QNNExecutionProvider");
+            return 0;
+        }
         int flags=0;
         for (int i=0;i<2;++i) {
             void *lib=dlopen(i==0?"libQnnHtp.so":"libQnnGpu.so",RTLD_NOW|RTLD_LOCAL);
             if(lib){flags|=1<<i;dlclose(lib);}
+            else {
+                const char *error=dlerror();
+                qnn_probe_log(error);
+            }
         }
         return flags;
-    } catch (...) { return 0; }
+    } catch (const std::exception &e) { qnn_probe_log(e.what()); return 0; }
+      catch (...) { qnn_probe_log(nullptr); return 0; }
 }
 const void *convertit_sherpa_qnn_open(const char *model,const char *tokens,const char *language,int32_t threads,int backend,int policy) {
     convertit_sherpa_set_error("");

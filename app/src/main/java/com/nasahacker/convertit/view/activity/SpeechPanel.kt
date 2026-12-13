@@ -257,7 +257,7 @@ internal fun SpeechPanel() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("ORT 实际执行诊断",Modifier.weight(1f)); Switch(profiling,{profiling = it},enabled = !busy)
             }
-            if(profiling) Text("记录实际算子执行事件与耗时；本次禁用内存会话复用，诊断会增加开销。",style = MaterialTheme.typography.bodySmall)
+            if(profiling) Text("记录 ORT 算子执行事件与耗时，区分 QNN 与 CPU；不等于 NPU/GPU 独占耗时。本次禁用会话复用，诊断会增加开销。",style = MaterialTheme.typography.bodySmall)
             Text(if (strategy == SpeechCore.QnnStrategy.STRICT) "严格模式：不支持的模型算子将导致初始化失败。" else "混合模式：优先选定硬件，允许不支持的算子由 CPU 执行。实际分配仍需诊断。",
                 style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) Text("精度设置不会重新量化模型。INT8/INT4 取决于模型本身及运行库支持。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
