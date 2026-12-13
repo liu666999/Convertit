@@ -33,6 +33,7 @@ fn main() {
         if vulkan {println!("cargo:rustc-link-lib=static=ggml-vulkan");}
         println!("cargo:rustc-link-lib=static=ggml-base");
         if vulkan {println!("cargo:rustc-link-lib=vulkan");}
+        if env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("android"){println!("cargo:rustc-link-lib=log");}
         println!("cargo:rustc-link-lib=m");
     }
     println!("cargo:rerun-if-env-changed=SHERPA_PREFIX");

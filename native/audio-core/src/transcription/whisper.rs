@@ -7,12 +7,19 @@ extern "C" {
     fn convertit_whisper_vulkan_devices()->i32;
     fn convertit_whisper_open_device(model:*const c_char,device:i32)->*mut c_void;
     fn convertit_whisper_close(ctx:*mut c_void);
+    fn convertit_whisper_last_error()->*const c_char;
     fn convertit_whisper_run(ctx:*mut c_void,pcm:*const f32,count:i32,language:*const c_char,threads:i32,
         sink:extern "C" fn(*mut c_void,i64,i64,*const c_char)->i32,
         cancel:extern "C" fn(*mut c_void)->i32,opaque:*mut c_void)->i32;
 }
 #[derive(Debug,PartialEq,Eq)]
-pub enum Error { InvalidArgument, ModelLoad, Native(i32), Cancelled, InvalidSegment }
+pub enum Error { InvalidArgument, ModelLoad, Native(i32), Detail(String), Cancelled, InvalidSegment }
+fn detailed(fallback:Error)->Error {
+    let p=unsafe{convertit_whisper_last_error()};
+    if p.is_null(){return fallback;}
+    let message=unsafe{CStr::from_ptr(p)}.to_string_lossy();
+    if message.is_empty(){fallback}else{Error::Detail(format!("{fallback:?}: {message}"))}
+}
 pub struct Context(NonNull<c_void>);
 impl Drop for Context{fn drop(&mut self){unsafe{convertit_whisper_close(self.0.as_ptr())}}}
 struct State<'a>{segments:Vec<Segment>,cancel:&'a mut dyn FnMut()->bool,error:Option<Error>,offset:u64}
@@ -39,11 +46,11 @@ impl Context{
     pub fn open_vulkan(model:&str,device:u32)->Result<Self,Error>{
         if device>=vulkan_device_count(){return Err(Error::InvalidArgument);}
         let path=CString::new(model).map_err(|_|Error::InvalidArgument)?;
-        NonNull::new(unsafe{convertit_whisper_open_device(path.as_ptr(),device as i32)}).map(Self).ok_or(Error::ModelLoad)
+        NonNull::new(unsafe{convertit_whisper_open_device(path.as_ptr(),device as i32)}).map(Self).ok_or_else(||detailed(Error::ModelLoad))
     }
     pub fn open(model:&str)->Result<Self,Error>{
         let path=CString::new(model).map_err(|_|Error::InvalidArgument)?;
-        NonNull::new(unsafe{convertit_whisper_open(path.as_ptr())}).map(Self).ok_or(Error::ModelLoad)
+        NonNull::new(unsafe{convertit_whisper_open(path.as_ptr())}).map(Self).ok_or_else(||detailed(Error::ModelLoad))
     }
     pub fn recognize(&mut self,pcm:&[f32],offset_ms:u64,language:&str,threads:u32,mut keep_going:impl FnMut()->bool)->Result<Vec<Segment>,Error>{
         if pcm.is_empty()||pcm.len()>480000||!(1..=64).contains(&threads)||!matches!(language,"auto"|"zh"|"en"|"ja"|"ko"|"fr"|"de"|"es"|"ru"|"it"|"pt"|"th"|"vi"|"id"|"ar"|"hi"|"tr")||pcm.iter().any(|x|!x.is_finite()||x.abs()>1.0){return Err(Error::InvalidArgument);}
@@ -53,7 +60,7 @@ impl Context{
         if cancelled(ptr)!=0{return Err(Error::Cancelled);}
         let ret=unsafe{convertit_whisper_run(self.0.as_ptr(),pcm.as_ptr(),pcm.len() as i32,lang.as_ptr(),threads as i32,collect,cancelled,ptr)};
         if let Some(e)=state.error{return Err(e);}
-        if ret!=0{return Err(Error::Native(ret));}
+        if ret!=0{return Err(detailed(Error::Native(ret)));}
         Ok(state.segments)
     }
 }
@@ -63,7 +70,7 @@ mod tests {
     use super::*;
     #[test]
     fn missing_model_is_rejected(){
-        assert!(matches!(Context::open(""),Err(Error::ModelLoad)));
+        assert!(matches!(Context::open(""),Err(Error::ModelLoad|Error::Detail(_))));
     }
     #[test]
     #[ignore = "requires explicitly supplied model and speech fixture"]

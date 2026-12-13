@@ -337,12 +337,10 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             #[cfg(feature="whisper")]
             0=>{
                 #[cfg(feature="whisper-vulkan")]
-                let context=if preference==0 || preference==3 {
-                    match whisper::Context::open_vulkan(&model,0) {
-                        Ok(c)=>{selected=3;Ok(c)},
-                        Err(_) if preference==0=>whisper::Context::open(&model),
-                        Err(e)=>Err(e),
-                    }
+                // GPU enumeration does not establish reliable inference. Auto uses CPU
+                // until device verification; explicit Vulkan remains available.
+                let context=if preference==3 {
+                    whisper::Context::open_vulkan(&model,0).map(|c|{selected=3;c})
                 }else{whisper::Context::open(&model)};
                 #[cfg(not(feature="whisper-vulkan"))]
                 let context=if preference==3{return Err("Vulkan not compiled".into());}else{whisper::Context::open(&model)};

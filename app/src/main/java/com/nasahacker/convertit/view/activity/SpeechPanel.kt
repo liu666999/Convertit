@@ -36,6 +36,7 @@ internal fun SpeechPanel() {
     var probeStatus by remember { mutableStateOf<String?>(null) }
     var probing by remember { mutableStateOf(true) }
     var probeRevision by remember { mutableStateOf(0) }
+    var vulkanWarning by remember { mutableStateOf(VulkanRecovery.previous(context)) }
     var acceleration by rememberSaveable { mutableStateOf(preferences.enum("acceleration",SpeechCore.Acceleration.AUTO)) }
     var strategy by rememberSaveable { mutableStateOf(preferences.enum("strategy",SpeechCore.QnnStrategy.MIXED)) }
     var precision by rememberSaveable { mutableStateOf(preferences.enum("precision",SpeechCore.HtpPrecision.AUTO)) }
@@ -179,6 +180,11 @@ internal fun SpeechPanel() {
             ModelDownloadPanel(engine,modelId,!busy) { revision++ }
             TextButton(onClick = { modelActions = false }) { Text("收起") }
         }
+        if(vulkanWarning != null) {
+            Text("上次 Vulkan 任务未正常结束："+vulkanWarning, color = MaterialTheme.colorScheme.error)
+            Text("可先选择 CPU；如需继续测试 Vulkan，请手动允许重试。",style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = !busy,onClick = { if(VulkanRecovery.finish(context)) vulkanWarning = null }) { Text("允许再次测试 Vulkan") }
+        }
         ParameterRow("推理后端",if (probing) "检测中…" else backendLabel(acceleration) + if(acceleration !in backends) " · 未通过检测" else "",!busy) { hardwareDialog = true }
         if (hardwareDialog) AlertDialog(onDismissRequest = { hardwareDialog = false },title = { Text("硬件与推理加速") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -238,7 +244,7 @@ internal fun SpeechPanel() {
                 OutlinedTextField(threads,{ threads = it.filter(Char::isDigit).take(2) },label = { Text("线程数（1–64）") },singleLine = true)
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
-        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && acceleration in backends && source != null && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
+        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && (acceleration != SpeechCore.Acceleration.VULKAN || vulkanWarning == null) && acceleration in backends && source != null && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
@@ -352,8 +358,8 @@ private fun HardwareAccelerationPanel(
             val choices = listOf(
                 Triple(SpeechCore.Acceleration.QNN_HTP,"高通 NPU（Hexagon HTP）","ONNX 引擎 · 实验性 NPU 加速，需兼容模型"),
                 Triple(SpeechCore.Acceleration.QNN_GPU,"高通 GPU（Adreno QNN）","ONNX 引擎 · 实验性 GPU 加速，需兼容模型"),
-                Triple(SpeechCore.Acceleration.VULKAN,"Vulkan GPU","Whisper · Vulkan 计算后端"),
-                Triple(SpeechCore.Acceleration.AUTO,"自动选择","Whisper.cpp 优先 Vulkan；ONNX 引擎当前默认 CPU"),
+                Triple(SpeechCore.Acceleration.VULKAN,"Vulkan GPU","Whisper · Vulkan 计算后端（实验，需真机验证）"),
+                Triple(SpeechCore.Acceleration.AUTO,"自动选择","默认 CPU 兼容路径；可手动选择 GPU / NPU"),
                 Triple(SpeechCore.Acceleration.CPU,"纯 CPU（兼容模式）","本地多线程推理")
             )
             choices.forEach { (backend,title,detail) ->

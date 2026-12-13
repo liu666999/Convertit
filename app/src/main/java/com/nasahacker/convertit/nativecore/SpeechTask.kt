@@ -59,17 +59,19 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 val cache = QnnArtifacts.cacheDirectory(context,model,request,::active)
                 val profile = QnnArtifacts.profileDirectory(context,request)
                 val initStart = android.os.SystemClock.elapsedRealtime()
+                val vulkan = request.acceleration == SpeechCore.Acceleration.VULKAN
+                if(vulkan) VulkanRecovery.begin(context,request.modelId)
                 try {
                 val transcript = SpeechCore.transcribe(source, model.model, model.tokens, request.engine,
-                    request.language, request.threads, request.format, request.acceleration, request.qnn, request.options, cache, profile, object : SpeechCore.Callback {
+                    request.language, request.threads, request.format, request.acceleration, request.qnn, if(vulkan) request.options.copy(reuseSession=false) else request.options, cache, profile, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
                         override fun onSessionReused(value: Boolean) { reused = value }
-                        override fun onBackend(id: Int) { backend = SpeechCore.Acceleration.values().getOrNull(id); initMs = android.os.SystemClock.elapsedRealtime() - initStart; emit(Phase.RECOGNIZING) }
+                        override fun onBackend(id: Int) { if(vulkan) VulkanRecovery.stage(context,"模型已加载，进入识别"); backend = SpeechCore.Acceleration.values().getOrNull(id); initMs = android.os.SystemClock.elapsedRealtime() - initStart; emit(Phase.RECOGNIZING) }
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }
                     })
                 diagnostics = if (profile != null) QnnArtifacts.summarize(profile) else ""
                 transcript
-                } finally { profile?.deleteRecursively() }
+                } finally { if(vulkan) VulkanRecovery.finish(context); profile?.deleteRecursively() }
                 }
             }
             }
