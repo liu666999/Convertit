@@ -2,13 +2,25 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <cstring>
 #include <thread>
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
 namespace {
 thread_local char last_error[2048]={0};
-void set_error(const char *text) noexcept {std::snprintf(last_error,sizeof(last_error),"%s",text?text:"Unknown Whisper error");}
+void set_error(const char *text) noexcept {
+    const char *message=text?text:"Unknown Whisper error";
+    const bool lost=std::strstr(message,"ErrorDeviceLost") || std::strstr(message,"VK_ERROR_DEVICE_LOST");
+    if(lost) {
+        std::snprintf(last_error,sizeof(last_error),"Vulkan device lost; GPU inference failed, try CPU or restart app before retrying: %s",message);
+    } else {
+        std::snprintf(last_error,sizeof(last_error),"%s",message);
+    }
+#ifdef __ANDROID__
+    if(last_error[0]) __android_log_write(ANDROID_LOG_ERROR,"ConvertItWhisper",last_error);
+#endif
+}
 #ifdef __ANDROID__
 void whisper_android_log(enum ggml_log_level, const char *text,void *) {if(text)__android_log_write(ANDROID_LOG_INFO,"ConvertItWhisper",text);}
 void stage(const char *text) {__android_log_write(ANDROID_LOG_INFO,"ConvertItWhisper",text);}
@@ -58,7 +70,11 @@ void *convertit_whisper_open_device(const char *model,int device) {
       catch(...){set_error("Unknown Whisper initialization exception");return nullptr;}
 }
 void *convertit_whisper_open(const char *model) {return convertit_whisper_open_device(model,-1);}
-void convertit_whisper_close(void *ctx) { if(ctx) { try {stage("Whisper context release started"); whisper_free(static_cast<whisper_context *>(ctx));stage("Whisper context release completed");} catch(...) {stage("Whisper context release exception");} } }
+void convertit_whisper_close(void *ctx) { if(ctx) { try {stage("Whisper context release started"); whisper_free(static_cast<whisper_context *>(ctx));stage("Whisper context release completed");} catch(const std::exception &e) {stage("Whisper context release exception");
+#ifdef __ANDROID__
+__android_log_write(ANDROID_LOG_ERROR,"ConvertItWhisper",e.what());
+#endif
+} catch(...) {stage("Unknown Whisper context release exception");} } }
 int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *language,int threads,
     segment_sink sink,cancel_sink cancel,void *opaque) {
     set_error("");
