@@ -1,0 +1,158 @@
+package com.nasahacker.convertit.nativecore
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.*
+import com.nasahacker.convertit.service.SpeechInferenceService
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** Small Binder control messages; audio/model paths and transcript file stay on disk.
+ * All public calls block and must run off the main thread. */
+object SpeechProcess {
+    internal const val RUN = 1
+    internal const val PROBE = 2
+    internal const val RELEASE = 3
+    internal const val CANCEL = 4
+    internal const val TERMINATE = 5
+    internal const val DONE = 10
+    internal const val ERROR = 11
+    internal const val PROGRESS = 12
+    internal const val BACKEND = 13
+    internal const val REUSED = 14
+    private const val CONNECTED = 20
+    private const val LOST = 21
+    private val serial = Any()
+
+    class WorkerLost(message: String) : IOException(message)
+    data class Probe(val capabilities: Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>,
+                     val problem: String?, val timestamps: Boolean)
+
+    private fun call(context: Context, command: Int, request: Bundle = Bundle(),
+                     callback: SpeechCore.Callback? = null): Bundle = synchronized(serial) {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Speech IPC must run on an IO thread" }
+        val app = context.applicationContext
+        val events = LinkedBlockingQueue<Message>()
+        val repliesThread = HandlerThread("ConvertIt-ASR-replies").apply { start() }
+        val reply = Messenger(Handler(repliesThread.looper) { msg ->
+            events.offer(Message.obtain(msg))
+            true
+        })
+        fun event(code: Int, obj: Any? = null) {
+            events.offer(Message.obtain().apply { what = code; this.obj = obj })
+        }
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) = event(CONNECTED, service)
+            override fun onServiceDisconnected(name: ComponentName) = event(LOST)
+            override fun onBindingDied(name: ComponentName) = event(LOST)
+            override fun onNullBinding(name: ComponentName) = event(LOST)
+        }
+        val death = IBinder.DeathRecipient { event(LOST) }
+        var binder: IBinder? = null
+        var bound = false
+        var interrupted = false
+        fun next(): Message? = try { events.poll(200,TimeUnit.MILLISECONDS) }
+            catch (_: InterruptedException) { interrupted = true; null }
+        try {
+            bound = app.bindService(Intent(app, SpeechInferenceService::class.java),connection,Context.BIND_AUTO_CREATE)
+            if (!bound) throw IOException("无法绑定独立语音推理进程")
+            val deadline = SystemClock.elapsedRealtime() + 15000
+            while (binder == null) {
+                if (callback?.keepGoing() == false) throw InterruptedIOException("识别已取消")
+                if (SystemClock.elapsedRealtime() >= deadline) throw IOException("语音推理进程启动超时")
+                val msg = next() ?: continue
+                if (msg.what == LOST) throw WorkerLost("语音推理进程启动时退出")
+                if (msg.what == CONNECTED) binder = msg.obj as IBinder
+            }
+            val remote = checkNotNull(binder)
+            check(remote.queryLocalInterface("android.os.IMessenger") == null) { "推理服务未运行在独立进程" }
+            remote.linkToDeath(death,0)
+            val target = Messenger(remote)
+            fun send(code: Int, data: Bundle = Bundle()) {
+                try { target.send(Message.obtain(null,code).apply { this.data = data; replyTo = reply }) }
+                catch (e: RemoteException) { throw WorkerLost("语音推理进程已退出：" + (e.message ?: "Binder 断开")) }
+            }
+            send(command,request)
+            var cancelAt = 0L
+            var terminateSent = false
+            val start = SystemClock.elapsedRealtime()
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                if (cancelAt == 0L && (callback?.keepGoing() == false ||
+                        (command != RUN && now - start > 30000))) {
+                    cancelAt = now
+                    send(CANCEL)
+                }
+                if (cancelAt != 0L && !terminateSent && now - cancelAt > 10000) {
+                    terminateSent = true
+                    send(TERMINATE)
+                }
+                val msg = next() ?: continue
+                when (msg.what) {
+                    LOST -> throw WorkerLost("独立语音推理进程异常退出或已终止，请检查日志后重试")
+                    DONE -> {
+                        if (cancelAt != 0L) throw InterruptedIOException("语音操作已取消或超时")
+                        return@synchronized msg.data
+                    }
+                    ERROR -> {
+                        if (cancelAt != 0L) throw InterruptedIOException("语音操作已取消或超时")
+                        throw IOException(msg.data.getString("error") ?: "独立语音推理失败")
+                    }
+                    PROGRESS -> callback?.onProgress(msg.data.getLong("ms"))
+                    BACKEND -> callback?.onBackend(msg.data.getInt("backend"))
+                    REUSED -> callback?.onSessionReused(msg.data.getBoolean("reused"))
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable")
+        } catch (e: RemoteException) {
+            throw WorkerLost("独立语音推理进程连接断开")
+        } finally {
+            runCatching { binder?.unlinkToDeath(death,0) }
+            if (bound) runCatching { app.unbindService(connection) }
+            repliesThread.quitSafely()
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+
+    fun probe(context: Context): Probe {
+        val data = call(context,PROBE)
+        val capabilities = SpeechCore.Engine.entries.associateWith { engine ->
+            val flags = data.getInt("engine_"+engine.ordinal)
+            SpeechCore.Acceleration.entries.filter { flags and (1 shl it.ordinal) != 0 }
+        }
+        return Probe(capabilities,data.getString("problem"),data.getBoolean("timestamps"))
+    }
+
+    fun releaseSession(context: Context) { call(context,RELEASE) }
+
+    internal fun releaseAndGetWorkerPid(context: Context): Int = call(context,RELEASE).getInt("pid")
+
+    fun transcribe(context: Context, input: File, model: File, tokens: File?, engine: SpeechCore.Engine,
+        language: SpeechCore.Language, threads: Int, format: SpeechCore.Format, acceleration: SpeechCore.Acceleration,
+        qnn: SpeechCore.QnnOptions, options: SpeechCore.RecognitionOptions, cacheDir: File?, profileDir: File?,
+        callback: SpeechCore.Callback): String {
+        val output = File.createTempFile("speech-result-", ".txt", input.parentFile)
+        try {
+            val data = Bundle().apply {
+                putString("input",input.absolutePath); putString("model",model.absolutePath)
+                putString("tokens",tokens?.absolutePath); putString("output",output.absolutePath)
+                putString("cache",cacheDir?.absolutePath); putString("profile",profileDir?.absolutePath)
+                putInt("engine",engine.ordinal); putInt("language",language.ordinal); putInt("threads",threads)
+                putInt("format",format.ordinal); putInt("acceleration",acceleration.ordinal)
+                putInt("strategy",qnn.strategy.ordinal); putInt("precision",qnn.precision.ordinal)
+                putInt("performance",qnn.performance.ordinal); putBoolean("graphCache",qnn.graphCache)
+                putBoolean("profiling",qnn.profiling); putInt("chunk",options.chunkSeconds)
+                putBoolean("quiet",options.skipQuietChunks); putBoolean("reuse",options.reuseSession)
+                putBoolean("timestamps",options.whisperTimestamps); putInt("script",options.chineseScript.ordinal)
+            }
+            call(context,RUN,data,callback)
+            return output.readText(Charsets.UTF_8)
+        } finally { output.delete() }
+    }
+}

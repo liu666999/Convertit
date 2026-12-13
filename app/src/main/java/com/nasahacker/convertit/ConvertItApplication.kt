@@ -21,6 +21,12 @@ class ConvertItApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // A bound inference process must never initialize the main process cache/task journal.
+        val process = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName() else
+            runCatching { java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000') }.getOrNull()
+                ?: (getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager)
+                    .runningAppProcesses?.firstOrNull { it.pid == android.os.Process.myPid() }?.processName
+        if (process != packageName) return
         createNotificationChannel()
         com.nasahacker.convertit.nativecore.AudioCache.initialize(this)
         com.nasahacker.convertit.nativecore.TaskCenter.initialize(this)

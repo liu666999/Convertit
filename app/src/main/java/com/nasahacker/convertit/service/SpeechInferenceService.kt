@@ -1,0 +1,145 @@
+package com.nasahacker.convertit.service
+
+import android.app.Service
+import android.content.Intent
+import android.os.*
+import android.os.Process
+import android.util.Log
+import com.nasahacker.convertit.nativecore.QnnRuntime
+import com.nasahacker.convertit.nativecore.SpeechCore
+import com.nasahacker.convertit.nativecore.SpeechProcess
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Same UID, private process. No TaskCenter, URI imports or cache initialization here. */
+class SpeechInferenceService : Service() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private class Active(val reply: Messenger, val cancelled: AtomicBoolean = AtomicBoolean()) {
+        val death = IBinder.DeathRecipient { Process.killProcess(Process.myPid()) }
+    }
+    private var active: Active? = null
+    private val handler = Handler(Looper.getMainLooper()) { msg ->
+        handle(msg)
+        true
+    }
+    private val messenger = Messenger(handler)
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    private fun respond(reply: Messenger, code: Int, payload: Bundle = Bundle()) {
+        try { reply.send(Message.obtain(null,code).apply { data = payload }) }
+        catch (_: RemoteException) { Process.killProcess(Process.myPid()) }
+    }
+
+    private fun handle(msg: Message) {
+        val reply = msg.replyTo ?: return
+        if (msg.what == SpeechProcess.CANCEL || msg.what == SpeechProcess.TERMINATE) {
+            val running = active ?: return
+            if (running.reply.binder != reply.binder) return
+            running.cancelled.set(true)
+            if (msg.what == SpeechProcess.TERMINATE) {
+                Log.w("ConvertItSpeech","Terminating unresponsive inference process on client request")
+                Process.killProcess(Process.myPid())
+            }
+            return
+        }
+        if (msg.what !in listOf(SpeechProcess.RUN,SpeechProcess.PROBE,SpeechProcess.RELEASE)) return
+        if (active != null) {
+            respond(reply,SpeechProcess.ERROR,Bundle().apply { putString("error","推理进程正忙") })
+            return
+        }
+        val running = Active(reply)
+        try { reply.binder.linkToDeath(running.death,0) }
+        catch (_: RemoteException) { return }
+        active = running
+        val request = Bundle(msg.data)
+        val command = msg.what
+        worker.execute {
+            var code = SpeechProcess.DONE
+            val result = try {
+                when(command) {
+                    SpeechProcess.RUN -> runInference(request,running)
+                    SpeechProcess.PROBE -> probe()
+                    else -> { SpeechCore.releaseSession(); Bundle().apply { putInt("pid",Process.myPid()) } }
+                }
+            } catch (e: Exception) {
+                Log.e("ConvertItSpeech","Inference operation failed",e)
+                code = SpeechProcess.ERROR
+                Bundle().apply { putString("error",(e.message ?: e.javaClass.simpleName).take(8192)) }
+            } catch (e: LinkageError) {
+                Log.e("ConvertItSpeech","Native runtime unavailable",e)
+                code = SpeechProcess.ERROR
+                Bundle().apply { putString("error",(e.message ?: "原生运行库加载失败").take(8192)) }
+            }
+            handler.post {
+                active = null
+                runCatching { reply.binder.unlinkToDeath(running.death,0) }
+                respond(reply,code,result)
+            }
+        }
+    }
+
+    private fun probe(): Bundle {
+        val readiness = runCatching { QnnRuntime.initialize(this) }
+        val htpReady = readiness.getOrDefault(false)
+        val detected = SpeechCore.Engine.entries.associateWith { SpeechCore.available(it) }
+        val htpDetected = detected.values.any { SpeechCore.Acceleration.QNN_HTP in it }
+        return Bundle().apply {
+            putString("problem",readiness.exceptionOrNull()?.message?.take(8192)
+                ?: if (htpDetected && !htpReady) "HTP DSP 运行环境未准备成功" else null)
+            for ((engine,items) in detected) {
+                val available = if (htpReady) items else items.filterNot { it == SpeechCore.Acceleration.QNN_HTP }
+                putInt("engine_"+engine.ordinal,available.fold(0) { flags,item -> flags or (1 shl item.ordinal) })
+            }
+            putBoolean("timestamps",SpeechCore.supportsWhisperTimestamps())
+        }
+    }
+
+    private fun runInference(data: Bundle, running: Active): Bundle {
+        fun path(key: String): File = File(requireNotNull(data.getString(key)))
+        fun optional(key: String): File? = data.getString(key)?.let { File(it) }
+        val engine = SpeechCore.Engine.entries[data.getInt("engine")]
+        val acceleration = SpeechCore.Acceleration.entries[data.getInt("acceleration")]
+        if (acceleration == SpeechCore.Acceleration.QNN_HTP) {
+            check(QnnRuntime.initialize(this)) { "HTP DSP 运行环境未准备成功" }
+        }
+        if (acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
+            check(acceleration in SpeechCore.available(engine)) { "QNN 后端未通过运行库检测，请重新检测或选择 CPU" }
+        }
+        val qnn = SpeechCore.QnnOptions(SpeechCore.QnnStrategy.entries[data.getInt("strategy")],
+            SpeechCore.HtpPrecision.entries[data.getInt("precision")],
+            SpeechCore.HtpPerformance.entries[data.getInt("performance")],
+            data.getBoolean("graphCache"),data.getBoolean("profiling"))
+        val options = SpeechCore.RecognitionOptions(data.getInt("chunk"),data.getBoolean("quiet"),
+            data.getBoolean("reuse"),data.getBoolean("timestamps"),SpeechCore.ChineseScript.entries[data.getInt("script")])
+        var lastProgress = 0L
+        val text = SpeechCore.transcribe(path("input"),path("model"),optional("tokens"),engine,
+            SpeechCore.Language.entries[data.getInt("language")],data.getInt("threads"),
+            SpeechCore.Format.entries[data.getInt("format")],acceleration,qnn,options,optional("cache"),optional("profile"),
+            object : SpeechCore.Callback {
+                override fun keepGoing() = !running.cancelled.get()
+                override fun onProgress(processedMs: Long) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now-lastProgress < 200) return
+                    lastProgress = now
+                    respond(running.reply,SpeechProcess.PROGRESS,Bundle().apply { putLong("ms",processedMs) })
+                }
+                override fun onBackend(backend: Int) = respond(running.reply,SpeechProcess.BACKEND,
+                    Bundle().apply { putInt("backend",backend) })
+                override fun onSessionReused(reused: Boolean) = respond(running.reply,SpeechProcess.REUSED,
+                    Bundle().apply { putBoolean("reused",reused) })
+            })
+        check(!running.cancelled.get()) { "识别已取消" }
+        path("output").writeText(text,Charsets.UTF_8)
+        return Bundle()
+    }
+
+    override fun onDestroy() {
+        // A client should remain bound until completion or process death.
+        // If Android destroys this service during work, terminate rather than
+        // let native code continue accessing files after the client unbinds.
+        if (active != null) Process.killProcess(Process.myPid())
+        worker.shutdown()
+        super.onDestroy()
+    }
+}

@@ -34,10 +34,6 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         fun emit(phase: Phase, ms: Long = processed) { processed = maxOf(processed,ms); runCatching { report(Progress(phase, processed, backend, android.os.SystemClock.elapsedRealtime() - start,reused,initMs,diagnostics)) } }
         try {
             checkActive()
-            if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
-                if(request.acceleration == SpeechCore.Acceleration.QNN_HTP) check(QnnRuntime.initialize(context)) { "HTP DSP 运行环境未准备成功" }
-                check(request.acceleration in SpeechCore.available(request.engine)) { "QNN 后端未通过运行库检测，请重新检测或选择 CPU" }
-            }
             val lease = SpeechModels.acquire(context, request.modelId, request.engine)
             val model = lease.installed
             emit(Phase.IMPORTING)
@@ -61,8 +57,9 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 val initStart = android.os.SystemClock.elapsedRealtime()
                 val vulkan = request.acceleration == SpeechCore.Acceleration.VULKAN
                 if(vulkan) VulkanRecovery.begin(context,request.modelId)
+                var workerLost = false
                 try {
-                val transcript = SpeechCore.transcribe(source, model.model, model.tokens, request.engine,
+                val transcript = SpeechProcess.transcribe(context, source, model.model, model.tokens, request.engine,
                     request.language, request.threads, request.format, request.acceleration, request.qnn, if(vulkan) request.options.copy(reuseSession=false) else request.options, cache, profile, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
                         override fun onSessionReused(value: Boolean) { reused = value }
@@ -71,7 +68,10 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                     })
                 diagnostics = if (profile != null) QnnArtifacts.summarize(profile) else ""
                 transcript
-                } finally { if(vulkan) VulkanRecovery.finish(context); profile?.deleteRecursively() }
+                } catch (e: SpeechProcess.WorkerLost) {
+                    workerLost = true
+                    throw e
+                } finally { if(vulkan && !workerLost) VulkanRecovery.finish(context); profile?.deleteRecursively() }
                 }
             }
             }

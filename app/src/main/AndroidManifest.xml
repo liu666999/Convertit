@@ -45,6 +45,7 @@
             </intent-filter>
         </activity>
 
+        <service android:name=".service.SpeechInferenceService" android:process=":speech" android:exported="false" />
         <service android:name=".service.AudioTaskService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service
             android:foregroundServiceType="dataSync"

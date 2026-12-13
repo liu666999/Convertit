@@ -35,6 +35,7 @@ internal fun SpeechPanel() {
     var capabilities by remember { mutableStateOf<Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>>(emptyMap()) }
     var probeStatus by remember { mutableStateOf<String?>(null) }
     var probing by remember { mutableStateOf(true) }
+    var timestampSupported by remember { mutableStateOf(false) }
     var probeRevision by remember { mutableStateOf(0) }
     var vulkanWarning by remember { mutableStateOf(VulkanRecovery.previous(context)) }
     var acceleration by rememberSaveable { mutableStateOf(preferences.enum("acceleration",SpeechCore.Acceleration.AUTO)) }
@@ -48,15 +49,16 @@ internal fun SpeechPanel() {
         probing = true
         try {
             val snapshot = withContext(Dispatchers.IO) {
-                val readiness = runCatching { QnnRuntime.initialize(context) }
-                val htpReady = readiness.getOrDefault(false)
-                val detected = SpeechCore.Engine.entries.associateWith { SpeechCore.available(it) }
-                val htpDetected = detected.values.any { SpeechCore.Acceleration.QNN_HTP in it }
-                val problem = readiness.exceptionOrNull()?.message ?: if(htpDetected && !htpReady) "HTP DSP 运行环境未准备成功" else null
-                detected.mapValues { (_,items) -> if(htpReady) items else items.filterNot { it == SpeechCore.Acceleration.QNN_HTP } } to problem
+                SpeechProcess.probe(context)
             }
-            capabilities = snapshot.first
-            probeStatus = snapshot.second
+            capabilities = snapshot.capabilities
+            probeStatus = snapshot.problem
+            timestampSupported = snapshot.timestamps
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            capabilities = emptyMap()
+            timestampSupported = false
+            probeStatus = e.message ?: "推理进程检测失败"
         } finally { probing = false }
     }
     // Preserve explicit backend selection when a probe fails. Starting is disabled
@@ -70,7 +72,6 @@ internal fun SpeechPanel() {
     var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
     var reuseSession by rememberSaveable { mutableStateOf(preferences.flag("reuse")) }
     var whisperTimestamps by rememberSaveable { mutableStateOf(preferences.flag("whisperTimestamps")) }
-    val timestampSupported = remember { SpeechCore.supportsWhisperTimestamps() }
     var advancedRecognition by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf(preferences.enum("format",SpeechCore.Format.TXT)) }
     var modelId by rememberSaveable { mutableStateOf("") }
@@ -93,6 +94,7 @@ internal fun SpeechPanel() {
     var exportFormat by remember { mutableStateOf(SpeechCore.Format.TXT) }
     var offsetText by rememberSaveable { mutableStateOf("0") }
     val busy = task != null || exporting
+    LaunchedEffect(task?.id, busy) { if (!busy) vulkanWarning = VulkanRecovery.previous(context) }
     var hardwareDialog by rememberSaveable { mutableStateOf(false) }
     var modelActions by rememberSaveable { mutableStateOf(false) }
     var threadDialog by rememberSaveable { mutableStateOf(false) }
@@ -242,7 +244,7 @@ internal fun SpeechPanel() {
                     Text("复用模型会话",Modifier.weight(1f)); Switch(reuseSession,{reuseSession = it},enabled = !busy)
                 }
                 Text("连续识别相同模型时复用一个会话，空闲30秒自动释放。默认关闭。",style = MaterialTheme.typography.bodySmall)
-                TextButton(enabled = !busy,onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { SpeechCore.releaseSession() } }.onSuccess { status = "已释放模型会话" }.onFailure { status = it.message ?: "释放失败" } } }) { Text("立即释放模型内存") }
+                TextButton(enabled = !busy,onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { SpeechProcess.releaseSession(context) } }.onSuccess { status = "已释放模型会话" }.onFailure { status = it.message ?: "释放失败" } } }) { Text("立即释放模型内存") }
             } },confirmButton = { TextButton(onClick = { advancedRecognition = false }) { Text("完成") } })
         ParameterRow("推理线程",threads,!busy) { threadDialog = true }
         if (threadDialog) AlertDialog(onDismissRequest = { threadDialog = false },title = { Text("推理线程") },

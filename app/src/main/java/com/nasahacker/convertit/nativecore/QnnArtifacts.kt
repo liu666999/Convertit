@@ -51,7 +51,7 @@ object QnnArtifacts {
         return File(context.cacheDir,"qnn-profile-"+UUID.randomUUID()).apply { check(mkdirs()) }
     }
     fun clear(context: Context) = withArtifacts {
-        SpeechCore.releaseSession()
+        SpeechProcess.releaseSession(context)
         check(!root(context).exists() || root(context).deleteRecursively()) { "无法清除计算图缓存" }
     }
     fun summarize(dir: File): String {
