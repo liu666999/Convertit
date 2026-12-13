@@ -204,7 +204,8 @@ class SpeechInferenceService : Service() {
             data.getBoolean("graphCache"),data.getBoolean("profiling"))
         val options = SpeechCore.RecognitionOptions(data.getInt("chunk"),data.getBoolean("quiet"),
             data.getBoolean("reuse"),data.getBoolean("timestamps"),SpeechCore.ChineseScript.entries[data.getInt("script")],
-            VulkanProfile.entries[data.getInt("vulkanProfile")],data.getInt("stallMinutes"))
+            VulkanProfile.entries[data.getInt("vulkanProfile")],data.getInt("stallMinutes"),
+            data.getLong("rangeStart",0),data.getLong("rangeEnd",-1))
         var lastProgress = 0L
         var lastProcessed = 0L
         var sentProcessed = 0L
@@ -224,7 +225,7 @@ class SpeechInferenceService : Service() {
                 }
                 override fun onBackend(backend: Int) {
                     respond(running.reply,SpeechProcess.BACKEND,Bundle().apply { putInt("backend",backend) })
-                    stage("音频解码与分段推理")
+                    stage("音频解码与推理")
                 }
                 override fun onSessionReused(reused: Boolean) = respond(running.reply,SpeechProcess.REUSED,
                     Bundle().apply { putBoolean("reused",reused) })

@@ -69,9 +69,20 @@ internal fun SpeechPanel() {
     val scriptChoices = remember { ChineseText.available() }
     var chineseScript by rememberSaveable { mutableStateOf(preferences.enum("chineseScript",ChineseText.defaultScript()).takeIf { it in scriptChoices } ?: ChineseText.defaultScript()) }
     LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
-    var chunkSeconds by rememberSaveable { mutableStateOf(preferences.number("chunk",30).coerceIn(5,30)) }
+    // Full input is the default; a custom interval is a per-task selection.
+    val chunkSeconds = 30
+    var intervalEnabled by rememberSaveable { mutableStateOf(false) }
+    var rangeStart by rememberSaveable { mutableStateOf("0") }
+    var rangeEnd by rememberSaveable { mutableStateOf("") }
+    fun parseSeconds(text: String): Long? = runCatching {
+        text.trim().toBigDecimal().movePointRight(3).longValueExact()
+            .takeIf { it >= 0 && it <= Long.MAX_VALUE/16 }
+    }.getOrNull()
+    val rangeStartMs = if (intervalEnabled) parseSeconds(rangeStart) else 0L
+    val rangeEndMs = if (intervalEnabled) parseSeconds(rangeEnd) else -1L
+    val rangeValid = !intervalEnabled || (sources.size == 1 && rangeStartMs != null && rangeEndMs != null && rangeEndMs > rangeStartMs)
     var stallMinutes by rememberSaveable { mutableStateOf(preferences.number("stallMinutes",0).takeIf { it in listOf(0,2,5,10,20) } ?: 0) }
-    var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
+    val skipQuiet = false // Full and interval recognition do not silently omit audio.
     var reuseSession by rememberSaveable { mutableStateOf(preferences.flag("reuse")) }
     var whisperTimestamps by rememberSaveable { mutableStateOf(preferences.flag("whisperTimestamps")) }
     var advancedRecognition by rememberSaveable { mutableStateOf(false) }
@@ -286,18 +297,29 @@ internal fun SpeechPanel() {
             if(scriptChoices.size == 1) Text("当前系统没有可用的离线简繁转换组件，保留原文。",style = MaterialTheme.typography.bodySmall)
             else if(language == SpeechCore.Language.AUTO && chineseScript != SpeechCore.ChineseScript.ORIGINAL) Text("自动识别模式下，结果中的汉字会转换为所选字形；识别日语请指定日语或保留原文。",style = MaterialTheme.typography.bodySmall)
         }
-        ParameterRow("识别分段与静音过滤","${chunkSeconds}s · " + if(skipQuiet) "静音过滤" else "完整识别",!busy) { advancedRecognition = true }
+        ParameterChoice("识别范围",listOf(false,true),intervalEnabled,!busy,
+            display = { if(it) "指定时间区间" else "完整识别（默认）" }) { intervalEnabled = it }
+        if (intervalEnabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(rangeStart,{ rangeStart = it.take(18) },modifier = Modifier.weight(1f),
+                    label = { Text("开始（秒）") },singleLine = true,enabled = !busy)
+                OutlinedTextField(rangeEnd,{ rangeEnd = it.take(18) },modifier = Modifier.weight(1f),
+                    label = { Text("结束（秒）") },singleLine = true,enabled = !busy)
+            }
+            Text(if (rangeValid) "保留原音频时间轴，结束时间超出音频末尾时识别至实际末尾。" else
+                "请选择单个音频，输入有效的起止秒数，结束必须大于开始（最多三位小数）。",
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Text(if (engine == SpeechCore.Engine.WHISPER)
+            "Whisper.cpp 原生连续识别，不在外层按30秒切分；单次输入安全上限30分钟，超出请指定区间。"
+            else "识别整个选定范围；ONNX 模型按内部输入限制自动处理并合并结果，不限制音频总时长。",
+            style = MaterialTheme.typography.bodySmall)
+        ParameterRow("识别高级设置","取消保护 / 会话复用",!busy) { advancedRecognition = true }
         if (advancedRecognition) AlertDialog(onDismissRequest = { advancedRecognition = false },title = { Text("识别高级设置") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ParameterChoice("识别窗口",listOf(5,10,15,20,25,30),chunkSeconds,!busy,display = { "$it 秒" }) { chunkSeconds = it }
                 ParameterChoice("无进度保护（实验）",listOf(0,2,5,10,20),stallMinutes,!busy,
                     display = { if (it == 0) "关闭 · 默认" else "$it 分钟" }) { stallMinutes = it }
                 Text("超过设定时间没有新阶段或已完成音频进度时取消识别，10秒后仍未结束则终止独立进程。慢模型也可能触发；默认关闭。",style = MaterialTheme.typography.bodySmall)
-                Text("较短窗口可降低单次输入量及取消等待，但可能影响准确率。SenseVoice 优先使用原生 token 时间戳；缺少有效时间戳时使用窗口范围。Whisper-ONNX 默认使用窗口时间，30秒设置实际限制为29秒以避免上游截断。",style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("跳过近乎无声的窗口",Modifier.weight(1f)); Switch(skipQuiet,{skipQuiet = it},enabled = !busy)
-                }
-                Text("仅过滤峰值不超过 -60 dBFS 的整段音频，不是 VAD。默认关闭，低音量人声可能被跳过。",style = MaterialTheme.typography.bodySmall)
                 if(engine == SpeechCore.Engine.WHISPER_ONNX && timestampSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Whisper 原生时间戳（实验）",Modifier.weight(1f)); Switch(whisperTimestamps,{whisperTimestamps = it},enabled = !busy)
@@ -317,13 +339,13 @@ internal fun SpeechPanel() {
                 OutlinedTextField(threads,{ threads = it.filter(Char::isDigit).take(2) },label = { Text("线程数（1–64）") },singleLine = true)
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
-        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && (acceleration != SpeechCore.Acceleration.VULKAN || vulkanWarning == null) && acceleration in backends && source != null && modelsReady && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
+        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && rangeValid && (acceleration != SpeechCore.Acceleration.VULKAN || vulkanWarning == null) && acceleration in backends && source != null && modelsReady && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes,requireNotNull(rangeStartMs),requireNotNull(rangeEndMs))))
                 val selectedFormat = format
-                val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
+                val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } + (if(intervalEnabled) " · ${rangeStart}–${rangeEnd}s" else "") else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
                     var summary = ""
                     var performance: SpeechPerformance? = null
@@ -339,7 +361,7 @@ internal fun SpeechPanel() {
                 }
         }
         OutlinedButton(modifier = Modifier.fillMaxWidth(),
-            enabled = !busy && !probing && sources.size == 1 && modelsReady && modelId in models && language in languages &&
+            enabled = !busy && !probing && rangeValid && sources.size == 1 && modelsReady && modelId in models && language in languages &&
                 (threads.toIntOrNull() ?: 0) in 1..64 && eligibleBenchmarks.size >= 2,
             onClick = { benchmarkSelection = eligibleBenchmarks.toSet(); benchmarkDialog = true }) { Text("多后端性能测试") }
         if (benchmarkDialog) AlertDialog(onDismissRequest = { benchmarkDialog = false },title = { Text("多后端性能测试") },
@@ -355,12 +377,12 @@ internal fun SpeechPanel() {
                 }
                 ParameterChoice("每后端重复次数",(1..5).toList(),benchmarkRepeats,true) { benchmarkRepeats = it }
                 Text("预计 ${benchmarkSelection.size*benchmarkRepeats} 次完整识别，失败后端不自动重试。",style = MaterialTheme.typography.bodySmall)
-            } },confirmButton = { TextButton(enabled = !busy && !probing && sources.size == 1 && source != null &&
+            } },confirmButton = { TextButton(enabled = !busy && !probing && rangeValid && sources.size == 1 && source != null &&
                 modelsReady && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 &&
                 benchmarkSelection.count { it in eligibleBenchmarks } >= 2,onClick = {
                 val request = SpeechRequest(requireNotNull(source),modelId,engine,language,threads.toInt(),format,acceleration,
                     SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),
-                    SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes))
+                    SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes,requireNotNull(rangeStartMs),requireNotNull(rangeEndMs)))
                 val test = SpeechBenchmark(context,request,eligibleBenchmarks.filter { it in benchmarkSelection },benchmarkRepeats)
                 benchmarkDialog = false
                 benchmarkId = TaskCenter.submit("性能测试",selectedName.ifBlank { modelId },test::cancel) { report ->

@@ -52,6 +52,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 val identity = listOf(input.sha256.orEmpty(),request.engine.name,request.modelId,
                     request.language.name,request.threads.toString(),request.format.name,
                     request.options.chunkSeconds.toString(),request.options.skipQuietChunks.toString(),
+                    request.options.rangeStartMs.toString(),request.options.rangeEndMs.toString(),"native-full-v1",
                     request.options.whisperTimestamps.toString(),request.options.chineseScript.name,
                     packageInfo.versionName.orEmpty(),packageInfo.lastUpdateTime.toString(),
                     android.os.Build.FINGERPRINT) + modelFiles.map { it.name+":"+it.length()+":"+it.lastModified() }

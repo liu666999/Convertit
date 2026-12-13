@@ -129,7 +129,7 @@ int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *langu
     params.n_threads=threads;
     params.language=language;
     params.translate=false;
-    params.no_context=true;
+    params.no_context=false; // retain context within a single native full-audio call
     params.print_progress=false;
     params.print_realtime=false;
     params.print_timestamps=false;

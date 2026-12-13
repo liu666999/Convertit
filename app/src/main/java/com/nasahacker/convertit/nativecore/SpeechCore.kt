@@ -32,8 +32,13 @@ object SpeechCore {
     fun languages(engine: Engine): List<Language> = if (engine == Engine.SHERPA) Language.entries.take(6)
         else Language.entries.filter { it != Language.CANTONESE }
     enum class ChineseScript(val label: String) { SIMPLIFIED("简体中文"), TRADITIONAL("繁体中文"), ORIGINAL("保留模型原文") }
-    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false, val chineseScript: ChineseScript = ChineseText.defaultScript(), val vulkanProfile: VulkanProfile = VulkanProfile.AUTO, val stallMinutes: Int = 0) {
-        init { require(chunkSeconds in 5..30); require(stallMinutes in listOf(0,2,5,10,20)) }
+    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false, val chineseScript: ChineseScript = ChineseText.defaultScript(), val vulkanProfile: VulkanProfile = VulkanProfile.AUTO, val stallMinutes: Int = 0,
+        val rangeStartMs: Long = 0, val rangeEndMs: Long = -1) {
+        init {
+            require(chunkSeconds in 5..30); require(stallMinutes in listOf(0,2,5,10,20))
+            require(rangeStartMs >= 0 && rangeStartMs <= Long.MAX_VALUE/16)
+            require(rangeEndMs == -1L && rangeStartMs == 0L || rangeEndMs > rangeStartMs && rangeEndMs <= Long.MAX_VALUE/16)
+        }
     }
     enum class Format { TXT, SRT, VTT }
     enum class QnnStrategy { MIXED, STRICT }
@@ -99,7 +104,7 @@ object SpeechCore {
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,
-        language: Int, threads: Int, format: Int, preference: Int, policy: Int, chunkSeconds: Int, skipQuietChunks: Boolean, reuseSession: Boolean, whisperTimestamps: Boolean, cacheDir: String, profileDir: String, callback: Callback
+        language: Int, threads: Int, format: Int, preference: Int, policy: Int, chunkSeconds: Int, skipQuietChunks: Boolean, reuseSession: Boolean, whisperTimestamps: Boolean, rangeStartMs: Long, rangeEndMs: Long, cacheDir: String, profileDir: String, callback: Callback
     ): String
 
     /** Blocking offline recognition; invoke on an IO worker. */
@@ -122,7 +127,7 @@ object SpeechCore {
                 check(callback.keepGoing()) { "Recognition cancelled" }
                 val text = transcribeNative(input.absolutePath, model.absolutePath,
                     tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,
-                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, reusable, options.whisperTimestamps && engine == Engine.WHISPER_ONNX, cacheDir?.absolutePath.orEmpty(), profileDir?.absolutePath.orEmpty(), callback)
+                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, reusable, options.whisperTimestamps && engine == Engine.WHISPER_ONNX, options.rangeStartMs, options.rangeEndMs, cacheDir?.absolutePath.orEmpty(), profileDir?.absolutePath.orEmpty(), callback)
                 succeeded = true
                 text
             } finally {

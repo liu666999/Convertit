@@ -265,7 +265,7 @@ object SpeechProcess {
                 putInt("format",format.ordinal); putInt("acceleration",acceleration.ordinal)
                 putInt("strategy",qnn.strategy.ordinal); putInt("precision",qnn.precision.ordinal)
                 putInt("performance",qnn.performance.ordinal); putBoolean("graphCache",qnn.graphCache)
-                putBoolean("profiling",qnn.profiling); putInt("chunk",options.chunkSeconds)
+                putBoolean("profiling",qnn.profiling); putInt("chunk",options.chunkSeconds); putLong("rangeStart",options.rangeStartMs); putLong("rangeEnd",options.rangeEndMs)
                 putBoolean("quiet",options.skipQuietChunks); putBoolean("reuse",options.reuseSession)
                 putBoolean("timestamps",options.whisperTimestamps); putInt("script",options.chineseScript.ordinal)
                 putInt("stallMinutes",options.stallMinutes)

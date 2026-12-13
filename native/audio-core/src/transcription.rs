@@ -54,6 +54,8 @@ mod tests{
 }
 
 pub const SPEECH_SAMPLE_RATE:u32=16000;
+/// Explicit bounded input for mobile memory safety. Never truncate or split silently.
+pub const MAX_FULL_WHISPER_SAMPLES:usize=30*60*16000;
 /// Bounded PCM chunks with absolute sample offsets. A backend must manage
 /// recognition context across chunks; these are not independent utterances.
 #[cfg(feature="ffmpeg")]
@@ -246,12 +248,13 @@ impl WindowStats {
 pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, language:Language,
     threads:u32, chunk_seconds:u32, skip_quiet:bool, mut keep_going:impl FnMut()->bool, mut progress:impl FnMut(u64))
     ->Result<Vec<Segment>,RecognitionError>{
-    recognize_file_with_stats(input,recognizer,language,threads,chunk_seconds,skip_quiet,&mut keep_going,&mut progress)
+    recognize_file_with_stats(input,recognizer,language,threads,chunk_seconds,skip_quiet,0,None,false,&mut keep_going,&mut progress)
         .map(|(segments,_)|segments)
 }
 #[cfg(feature="ffmpeg")]
 fn recognize_file_with_stats(input:&str,recognizer:&mut dyn Recognizer,language:Language,
-    threads:u32,chunk_seconds:u32,skip_quiet:bool,mut keep_going:impl FnMut()->bool,mut progress:impl FnMut(u64))
+    threads:u32,chunk_seconds:u32,skip_quiet:bool,range_start_ms:u64,range_end_ms:Option<u64>,native_full:bool,
+    mut keep_going:impl FnMut()->bool,mut progress:impl FnMut(u64))
     ->Result<(Vec<Segment>,WindowStats),RecognitionError>{
     if !(1..=64).contains(&threads)||!(5..=30).contains(&chunk_seconds){return Err(RecognitionError::InvalidArgument);}
     let mut stats=WindowStats::default();
@@ -259,35 +262,64 @@ fn recognize_file_with_stats(input:&str,recognizer:&mut dyn Recognizer,language:
     let mut segments:Vec<Segment>=Vec::new();
     let mut failure=None;
     // Pinned Sherpa Whisper truncates at 2950 feature frames. Bound windows to 29s, not 30s.
+    let whole=native_full && recognizer.kind()==EngineKind::Whisper;
     let chunk_seconds=if recognizer.kind()==EngineKind::WhisperOnnx{chunk_seconds.min(29)}else{chunk_seconds};
-    let decoded=stream_speech_pcm(input,chunk_seconds as usize*16000,|offset,pcm|{
+    let first=range_start_ms.checked_mul(16).ok_or(RecognitionError::InvalidArgument)?;
+    let limit=range_end_ms.map(|x|x.checked_mul(16).ok_or(RecognitionError::InvalidArgument)).transpose()?;
+    if limit.is_some_and(|x|x<=first){return Err(RecognitionError::InvalidArgument);}
+    let mut selected=0u64;
+    let mut full_pcm=Vec::new();
+    let mut reached_end=false;
+    let mut process=|offset:u64,pcm:&[f32]|->Result<(),RecognitionError>{
         let start=offset/16;
         let end=offset.saturating_add(pcm.len() as u64)/16;
-        if !(active.borrow_mut())(){failure=Some(RecognitionError::Cancelled);return false;}
         stats.windows+=1;
-        if skip_quiet && pcm.iter().all(|x|x.abs() <= 0.001){stats.quiet+=1;progress(end);return true;}
-        let result=recognizer.recognize_chunk(pcm,start,language,threads,&mut ||(active.borrow_mut())());
-        match result{
-            Ok(items)=>{
-                let before=segments.len();
-                if append_window(&mut segments,items,start,end){stats.timing_fallback+=1;}
-                if segments.len()>before {
-                    stats.recognized+=1;
-                    stats.last_text_ms=segments.last().map_or(0,|s|s.end_ms);
-                } else {
-                    stats.empty+=1;
-                    if stats.empty_ranges.len()<8 {stats.empty_ranges.push((start,end));}
-                }
-                progress(end);true
-            }
-            Err(e)=>{failure=Some(e);false}
+        if skip_quiet && pcm.iter().all(|x|x.abs()<=0.001){
+            stats.quiet+=1;progress(end.saturating_sub(range_start_ms));return Ok(());
         }
+        let items=recognizer.recognize_chunk(pcm,start,language,threads,&mut ||(active.borrow_mut())())?;
+        let before=segments.len();
+        if append_window(&mut segments,items,start,end){stats.timing_fallback+=1;}
+        if segments.len()>before {
+            stats.recognized+=1;
+            stats.last_text_ms=segments.last().map_or(0,|s|s.end_ms);
+        } else {
+            stats.empty+=1;
+            if stats.empty_ranges.len()<8 {stats.empty_ranges.push((start,end));}
+        }
+        progress(end.saturating_sub(range_start_ms));
+        Ok(())
+    };
+    let decoded=stream_speech_pcm(input,chunk_seconds as usize*16000,|offset,pcm|{
+        let frame_end=offset.saturating_add(pcm.len() as u64);
+        let a=offset.max(first);
+        let z=frame_end.min(limit.unwrap_or(u64::MAX));
+        if z>a {
+            let part=&pcm[(a-offset) as usize..(z-offset) as usize];
+            selected+=part.len() as u64;
+            let result=if whole {
+                if full_pcm.len().saturating_add(part.len())>MAX_FULL_WHISPER_SAMPLES {
+                    Err(RecognitionError::Backend("Whisper.cpp 完整输入超过30分钟安全上限，请指定识别区间；没有截断或自动切分".into()))
+                } else if full_pcm.try_reserve(part.len()).is_err() {
+                    Err(RecognitionError::Backend("完整识别内存不足，请指定较短区间".into()))
+                } else { full_pcm.extend_from_slice(part); Ok(()) }
+            } else {process(a,part)};
+            if let Err(e)=result {failure=Some(e);return false;}
+        }
+        if limit.is_some_and(|x|frame_end>=x) {reached_end=true;return false;}
+        true
     },||(active.borrow_mut())());
     if let Some(e)=failure{return Err(e);}
     if !(active.borrow_mut())(){return Err(RecognitionError::Cancelled);}
-    let samples=decoded.map_err(|e|RecognitionError::Backend(format!("{e:?}")))?;
-    stats.decoded_ms=samples/16;
-    if samples==0 {return Err(RecognitionError::Backend("音频解码未产生样本".into()));}
+    match decoded {
+        Ok(_)=>{},
+        Err(crate::ffmpeg::DecodeError::Interrupted) if reached_end=>{},
+        Err(e)=>return Err(RecognitionError::Backend(format!("{e:?}"))),
+    }
+    if selected==0 {return Err(RecognitionError::Backend("所选识别范围没有音频样本，请检查开始时间".into()));}
+    if whole {process(first,&full_pcm)?;}
+    drop(process);
+    stats.decoded_ms=selected/16;
     Ok((segments,stats))
 }
 
@@ -337,7 +369,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_relea
 pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_transcribeNative(
     mut env:jni::JNIEnv,_class:jni::objects::JClass,input:jni::objects::JString,
     model:jni::objects::JString,tokens:jni::objects::JString,engine:jni::sys::jint,
-    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,whisper_timestamps:jni::sys::jboolean,cache_dir:jni::objects::JString,profile_dir:jni::objects::JString,
+    language:jni::sys::jint,threads:jni::sys::jint,format:jni::sys::jint,preference:jni::sys::jint,policy:jni::sys::jint,chunk_seconds:jni::sys::jint,skip_quiet:jni::sys::jboolean,reuse_session:jni::sys::jboolean,whisper_timestamps:jni::sys::jboolean,range_start_ms:jni::sys::jlong,range_end_ms:jni::sys::jlong,cache_dir:jni::objects::JString,profile_dir:jni::objects::JString,
     callback:jni::objects::JObject
 )->jni::sys::jstring{
     use jni::objects::JValue;
@@ -369,6 +401,9 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let format=match format{0=>TranscriptFormat::Txt,1=>TranscriptFormat::Srt,2=>TranscriptFormat::Vtt,_=>return Err("Invalid format".into())};
         if !(1..=64).contains(&threads){return Err("Invalid threads".into());}
         if !(5..=30).contains(&chunk_seconds){return Err("Invalid chunk duration".into());}
+        if range_start_ms<0 || (range_end_ms == -1 && range_start_ms!=0) ||
+            (range_end_ms!=-1 && range_end_ms<=range_start_ms) {return Err("Invalid recognition interval".into());}
+        let end=if range_end_ms==-1 {None}else{Some(range_end_ms as u64)};
         if !(0..=4).contains(&preference){return Err("Invalid acceleration preference".into());}
         if policy<0 || policy>>3>4 || (policy & 6)==6 || (preference!=1 && (policy& !1)!=0) {return Err("Invalid QNN policy".into());}
         if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
@@ -425,20 +460,24 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         if engine==0 { let _=whisper::take_dispatch_stats(); }
         let recognition_clock=std::time::Instant::now();
         let shared=std::cell::RefCell::new(&mut env);
-        let (segments,window_stats)=recognize_file_with_stats(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
+        let (segments,window_stats)=recognize_file_with_stats(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,range_start_ms as u64,end,true,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
         ).map_err(|e|format!("{e:?}"))?;
         drop(shared);
         let recognition_ms=recognition_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
         let mut description=window_stats.summary();
-        if let Ok(info)=crate::ffmpeg::probe(&input) {
+        if range_end_ms!=-1 {
+            description.push_str(&format!(" · 原音频区间 {:.3}–{:.3}s",range_start_ms as f64/1000.0,range_start_ms as f64/1000.0+window_stats.decoded_ms as f64/1000.0));
+        }
+        if range_end_ms==-1 { if let Ok(info)=crate::ffmpeg::probe(&input) {
             if let Some(us)=info.duration_us {
                 let estimated=us/1000;
                 if estimated>window_stats.decoded_ms.saturating_add(2000) {
                     description.push_str(&format!(" · 容器标称时长 {:.2}s，超过实际解码时长；请检查音频源或解码",estimated as f64/1000.0));
                 }
             }
+        }
         }
         #[cfg(feature="whisper-vulkan")]
         if engine==0 {
@@ -524,7 +563,7 @@ mod long_audio_tests {
             (EngineKind::WhisperOnnx,vec![(0,464000),(29000,464000),(58000,112000)])] {
             let mut backend=Fake{calls:vec![],kind};
             let mut progress=0;
-            let (segments,stats)=recognize_file_with_stats(path.to_str().unwrap(),&mut backend,Language::English,2,30,false,||true,|ms|progress=ms).unwrap();
+            let (segments,stats)=recognize_file_with_stats(path.to_str().unwrap(),&mut backend,Language::English,2,30,false,0,None,false,||true,|ms|progress=ms).unwrap();
             assert_eq!(backend.calls,expected);
             assert_eq!(progress,65000);
             assert_eq!(stats.decoded_ms,65000);
@@ -533,6 +572,19 @@ mod long_audio_tests {
             assert!(render(&segments,TranscriptFormat::Txt).unwrap().contains("window-3"));
             assert!(render(&segments,TranscriptFormat::Srt).unwrap().contains("00:01:05,000"));
         }
+        let mut full=Fake{calls:vec![],kind:EngineKind::Whisper};
+        let (segments,stats)=recognize_file_with_stats(path.to_str().unwrap(),&mut full,Language::English,2,30,false,0,None,true,||true,|_|{}).unwrap();
+        assert_eq!(full.calls,vec![(0,1040000)]);
+        assert_eq!(stats.decoded_ms,65000);
+        assert_eq!(segments[0].end_ms,65000);
+        full.calls.clear();
+        let mut progress=0;
+        let (segments,stats)=recognize_file_with_stats(path.to_str().unwrap(),&mut full,Language::English,2,30,false,35000,Some(62000),true,||true,|ms|progress=ms).unwrap();
+        assert_eq!(full.calls,vec![(35000,432000)]);
+        assert_eq!(stats.decoded_ms,27000);
+        assert_eq!(progress,27000);
+        assert_eq!(segments[0].start_ms,35000);
+        assert_eq!(segments[0].end_ms,62000);
         let _=std::fs::remove_dir_all(dir);
     }
     #[test]
