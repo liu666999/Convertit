@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Same UID, private process. No TaskCenter, URI imports or cache initialization here. */
 class SpeechInferenceService : Service() {
@@ -23,6 +24,14 @@ class SpeechInferenceService : Service() {
     private class Active(val reply: Messenger, val cancelled: AtomicBoolean = AtomicBoolean()) {
         val death = IBinder.DeathRecipient { Process.killProcess(Process.myPid()) }
         @Volatile var finished = false
+        val peakPss = AtomicLong(0)
+        fun samplePss(): Long {
+            val value = runCatching { Debug.getPss() }.getOrDefault(0L)
+            while (true) {
+                val old = peakPss.get()
+                if (value <= old || peakPss.compareAndSet(old,value)) return value
+            }
+        }
         var heartbeat: ScheduledFuture<*>? = null
         var cancellationDeadline: ScheduledFuture<*>? = null
         @Synchronized fun finish() {
@@ -105,7 +114,7 @@ class SpeechInferenceService : Service() {
                 if (!running.finished) {
                     // PSS includes shared allocations proportionally; this is not GPU VRAM.
                     val memory = runCatching {
-                        "推理进程 PSS " + (Debug.getPss()/1024) + " MiB"
+                        "推理进程 PSS " + (running.samplePss()/1024) + " MiB"
                     }.getOrDefault("")
                     if (!running.finished) respond(reply,SpeechProcess.HEARTBEAT,Bundle().apply { putString("memory",memory) })
                 }
@@ -163,6 +172,11 @@ class SpeechInferenceService : Service() {
     }
 
     private fun runInference(data: Bundle, running: Active): Bundle {
+        val workerStart = SystemClock.elapsedRealtime()
+        running.samplePss()
+        var nativeInit = -1L
+        var nativeRecognition = -1L
+        var nativeRender = -1L
         fun path(key: String): File = File(requireNotNull(data.getString(key)))
         fun optional(key: String): File? = data.getString(key)?.let { File(it) }
         fun stage(value: String) = respond(running.reply,SpeechProcess.STAGE,Bundle().apply { putString("stage",value) })
@@ -204,6 +218,9 @@ class SpeechInferenceService : Service() {
                 }
                 override fun onSessionReused(reused: Boolean) = respond(running.reply,SpeechProcess.REUSED,
                     Bundle().apply { putBoolean("reused",reused) })
+                override fun onNativeTimings(initMs: Long, recognitionMs: Long, renderMs: Long) {
+                    nativeInit = initMs; nativeRecognition = recognitionMs; nativeRender = renderMs
+                }
                 override fun onDiagnostics(value: String) = respond(running.reply,SpeechProcess.DIAGNOSTICS,
                     Bundle().apply { putString("diagnostics",value.take(8192)) })
             })
@@ -211,8 +228,15 @@ class SpeechInferenceService : Service() {
         if (lastProcessed > sentProcessed) respond(running.reply,SpeechProcess.PROGRESS,
             Bundle().apply { putLong("ms",lastProcessed) })
         stage("写入识别结果")
+        val writeStart = SystemClock.elapsedRealtime()
         path("output").writeText(text,Charsets.UTF_8)
-        return Bundle()
+        val writeMs = SystemClock.elapsedRealtime()-writeStart
+        running.samplePss()
+        return Bundle().apply {
+            putLong("initMs",nativeInit); putLong("recognitionMs",nativeRecognition); putLong("renderMs",nativeRender)
+            putLong("workerMs",SystemClock.elapsedRealtime()-workerStart); putLong("writeMs",writeMs)
+            putLong("peakPssKiB",running.peakPss.get())
+        }
     }
 
     override fun onDestroy() {

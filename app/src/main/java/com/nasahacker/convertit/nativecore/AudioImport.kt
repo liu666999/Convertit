@@ -14,13 +14,21 @@ object AudioImport {
         val file: File,
         val displayName: String,
         val mimeType: String?,
-        private val directory: File
+        private val directory: File,
+        val sha256: String? = null
     ) : java.io.Closeable {
         override fun close() { directory.deleteRecursively() }
     }
 
     fun importUri(context: Context, uri: Uri,
-                  keepGoing: () -> Boolean = { true }): ImportedAudio {
+                  keepGoing: () -> Boolean = { true }): ImportedAudio = importInternal(context,uri,false,keepGoing)
+
+    fun importHashed(context: Context, uri: Uri, keepGoing: () -> Boolean): ImportedAudio =
+        importInternal(context,uri,true,keepGoing)
+
+    private fun importInternal(context: Context, uri: Uri, hash: Boolean,
+                               keepGoing: () -> Boolean): ImportedAudio {
+        val digest = if (hash) java.security.MessageDigest.getInstance("SHA-256") else null
         require(uri.scheme == "content")
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -41,12 +49,12 @@ object AudioImport {
                         if (!keepGoing()) throw InterruptedIOException("Import cancelled")
                         val n = stream.read(buffer)
                         if (n < 0) break
-                        if (n > 0) output.write(buffer, 0, n)
+                        if (n > 0) { output.write(buffer, 0, n); digest?.update(buffer,0,n) }
                     }
                     if (!keepGoing()) throw InterruptedIOException("Import cancelled")
                 }
             }
-            return ImportedAudio(file, name, mime, directory)
+            return ImportedAudio(file, name, mime, directory,digest?.digest()?.joinToString("") { "%02x".format(it.toInt() and 255) })
         } catch (e: Exception) {
             directory.deleteRecursively()
             throw e

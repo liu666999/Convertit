@@ -280,13 +280,15 @@ internal fun SpeechPanel() {
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
                     var summary = ""
+                    var performance: SpeechPerformance? = null
                     val text = job.run { p ->
+                        performance = p.performance ?: performance
                         val provider = p.backend?.let { " · 会话 " + backendLabel(it) + (if(p.reused) "（复用）" else "（新建）") + " · 初始化 " + p.initMs + "ms" } ?: ""
                         val speed = if (p.processedMs > 0 && p.elapsedMs > 0) " · %.2f× 实时".format(java.util.Locale.ROOT,p.processedMs.toDouble()/p.elapsedMs) else ""
                         summary = "音频 " + p.processedMs / 1000 + "s · 耗时 " + p.elapsedMs / 1000 + "s" + provider + speed + if(p.diagnostics.isBlank()) "" else " · " + p.diagnostics
                         report(p.phase.name + " · " + summary)
                     }
-                    TaskCenter.Output(text, selectedFormat, summary = summary)
+                    TaskCenter.Output(text, selectedFormat, summary = summary, performance = performance)
                 }
                 }
         }
@@ -296,6 +298,24 @@ internal fun SpeechPanel() {
         }
         val visibleStatus = task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() }
         if (visibleStatus.isNotBlank()) Text(visibleStatus)
+        latest?.output?.performance?.let { selected ->
+            val comparable = transcripts.mapNotNull { it.output?.performance }
+                .filter { it.comparisonKey == selected.comparisonKey && it.audioMs == selected.audioMs }
+                .takeLast(8)
+            FeatureSection("性能对比","相同音频内容、模型文件元数据与主要识别参数的历史结果") {
+                Text("解码与推理为墙钟耗时，不等于 GPU/NPU 独占计算时间；PSS 为采样进程内存。新建会话不等于系统冷启动。",style = MaterialTheme.typography.bodySmall)
+                comparable.forEach { metric ->
+                    Text(metric.selected+" · "+(if(metric.reused) "复用会话" else "新建会话")+
+                        (if(metric.profile.isBlank()) "" else " · "+metric.profile),style = MaterialTheme.typography.titleSmall)
+                    Text("初始化 ${metric.worker.initMs}ms · 解码与推理 ${metric.worker.recognitionMs}ms · 字幕生成 ${metric.worker.renderMs}ms · 写入 ${metric.worker.writeMs}ms")
+                    val speed = metric.realtime?.let { "%.2f×".format(java.util.Locale.ROOT,it) } ?: "—"
+                    val totalSpeed = metric.endToEndRealtime?.let { "%.2f×".format(java.util.Locale.ROOT,it) } ?: "—"
+                    Text("识别倍率 $speed · 端到端 $totalSpeed · 总耗时 ${metric.totalMs}ms · 采样峰值PSS ${metric.worker.sampledPeakPssKiB/1024}MiB")
+                    HorizontalDivider()
+                }
+                if (comparable.size == 1) Text("使用相同音频与模型、保持识别参数不变，手动选择另一个可用后端后再次识别即可对比。",style = MaterialTheme.typography.bodySmall)
+            }
+        }
         FeatureSection("识别结果","编辑、保存并导出文本或字幕") {
         if (transcripts.isNotEmpty()) ParameterChoice("历史结果", transcripts, latest ?: transcripts.last(), !busy,display = { it.title }) { selectedId = it.id }
         OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)

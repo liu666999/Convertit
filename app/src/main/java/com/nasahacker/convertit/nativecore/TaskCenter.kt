@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Process-scoped FIFO worker. Transcript payloads live in private files, not preferences. */
 object TaskCenter {
-    data class Output(val value: String, val format: SpeechCore.Format? = null, val stored: Boolean = false, val summary: String = "")
+    data class Output(val value: String, val format: SpeechCore.Format? = null, val stored: Boolean = false, val summary: String = "", val performance: SpeechPerformance? = null)
     data class Job(val id: String, val kind: String, val title: String,
         val status: String = "等待", val finished: Boolean = false, val output: Output? = null)
     private data class Pending(val id: String, val stopped: AtomicBoolean, val work: ((String) -> Unit) -> Output)
@@ -56,8 +56,9 @@ object TaskCenter {
                 val item = array.getJSONObject(i)
                 val id = item.getString("id")
                 val format = item.optString("format").takeIf { it.isNotEmpty() }?.let { SpeechCore.Format.valueOf(it) }
-                val output = if (item.optBoolean("stored") && format != null && transcript(id).isFile) Output("",format,true,item.optString("summary"))
-                    else if (item.has("value") && !item.optBoolean("stored")) stored(id,Output(item.getString("value"),format,summary = item.optString("summary"))) else null
+                val performance = item.optJSONObject("performance")?.let { runCatching { SpeechPerformance.fromJson(it) }.getOrNull() }
+                val output = if (item.optBoolean("stored") && format != null && transcript(id).isFile) Output("",format,true,item.optString("summary"),performance)
+                    else if (item.has("value") && !item.optBoolean("stored")) stored(id,Output(item.getString("value"),format,summary = item.optString("summary"),performance = performance)) else null
                 Job(id,item.getString("kind"),item.getString("title"),
                     if (item.optBoolean("finished")) item.getString("status") else "进程终止，任务中断",true,output)
             }.getOrNull()
@@ -78,6 +79,7 @@ object TaskCenter {
                 if (it.stored) item.put("stored",true) else item.put("value",it.value)
                 it.format?.let { f -> item.put("format",f.name) }
                 if (it.summary.isNotBlank()) item.put("summary",it.summary.take(512))
+                it.performance?.let { performance -> item.put("performance",performance.toJson()) }
             }
             array.put(item)
         }

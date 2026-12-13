@@ -263,7 +263,10 @@ object SpeechProcess {
                 putBoolean("timestamps",options.whisperTimestamps); putInt("script",options.chineseScript.ordinal)
                 putInt("stallMinutes",options.stallMinutes)
             }
-            call(context,RUN,data,callback,options.vulkanProfile)
+            val metrics = call(context,RUN,data,callback,options.vulkanProfile)
+            callback.onWorkerMetrics(WorkerMetrics(metrics.getLong("initMs",-1),metrics.getLong("recognitionMs",-1),
+                metrics.getLong("renderMs",-1),metrics.getLong("workerMs",-1),metrics.getLong("writeMs",-1),
+                metrics.getLong("peakPssKiB",0)))
             return output.readText(Charsets.UTF_8)
         } finally { output.delete() }
     }

@@ -18,7 +18,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
     private val cancelled = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
     enum class Phase { IMPORTING, DECODING, RECOGNIZING, COMPLETED, CANCELLED, FAILED }
-    data class Progress(val phase: Phase, val processedMs: Long = 0, val backend: SpeechCore.Acceleration? = null, val elapsedMs: Long = 0, val reused: Boolean = false, val initMs: Long = 0, val diagnostics: String = "")
+    data class Progress(val phase: Phase, val processedMs: Long = 0, val backend: SpeechCore.Acceleration? = null, val elapsedMs: Long = 0, val reused: Boolean = false, val initMs: Long = 0, val diagnostics: String = "", val performance: SpeechPerformance? = null)
     fun cancel() { cancelled.set(true) }
     private fun active() = !cancelled.get()
     private fun checkActive() { if (!active()) throw InterruptedIOException("Recognition cancelled") }
@@ -33,13 +33,30 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         var diagnostics = ""
         var stage = ""
         var runtime = ""
-        fun emit(phase: Phase, ms: Long = processed) { processed = maxOf(processed,ms); runCatching { report(Progress(phase, processed, backend, android.os.SystemClock.elapsedRealtime() - start,reused,initMs,listOf(stage,runtime,diagnostics).filter { it.isNotBlank() }.joinToString(" · "))) } }
+        var performance: SpeechPerformance? = null
+        var metrics: WorkerMetrics? = null
+        var comparisonKey = ""
+        var prepareMs = 0L
+        fun emit(phase: Phase, ms: Long = processed) { processed = maxOf(processed,ms); runCatching { report(Progress(phase, processed, backend, android.os.SystemClock.elapsedRealtime() - start,reused,initMs,listOf(stage,runtime,diagnostics).filter { it.isNotBlank() }.joinToString(" · "),performance)) } }
         try {
             checkActive()
             val lease = SpeechModels.acquire(context, request.modelId, request.engine)
             val model = lease.installed
             emit(Phase.IMPORTING)
-            val text = lease.use { AudioImport.importUri(context, request.source, ::active).use { input ->
+            val text = lease.use { AudioImport.importHashed(context, request.source, ::active).use { input ->
+                // Match imported audio bytes and the same installed model revision/settings.
+                // Model metadata identity is not a cryptographic verification of model bytes.
+                val modelFiles = listOfNotNull(model.model, model.tokens,
+                    File(model.model.parentFile,"decoder.onnx").takeIf { request.engine == SpeechCore.Engine.WHISPER_ONNX })
+                val identity = listOf(input.sha256.orEmpty(),request.engine.name,request.modelId,
+                    request.language.name,request.threads.toString(),request.format.name,
+                    request.options.chunkSeconds.toString(),request.options.skipQuietChunks.toString(),
+                    request.options.whisperTimestamps.toString(),request.options.chineseScript.name,
+                    context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty(),
+                    android.os.Build.FINGERPRINT) + modelFiles.map { it.name+":"+it.length()+":"+it.lastModified() }
+                comparisonKey = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(identity.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 255) }
                 val codec = input.file.inputStream().use { AudioCore.detect(it) }
                 val source = if (codec in setOf(AudioCore.Codec.SILK, AudioCore.Codec.TENCENT_SILK)) {
                     emit(Phase.DECODING)
@@ -57,6 +74,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 val cache = QnnArtifacts.cacheDirectory(context,model,request,::active)
                 val profile = QnnArtifacts.profileDirectory(context,request)
                 val initStart = android.os.SystemClock.elapsedRealtime()
+                prepareMs = initStart-start
                 val vulkan = request.acceleration == SpeechCore.Acceleration.VULKAN
                 if(vulkan) VulkanRecovery.begin(context,request.modelId+" ["+request.options.vulkanProfile.name+"]")
                 var workerLost = false
@@ -72,6 +90,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                             if(vulkan) VulkanRecovery.stage(context,value)
                             emit(Phase.RECOGNIZING)
                         }
+                        override fun onWorkerMetrics(value: WorkerMetrics) { metrics = value }
                         override fun onDiagnostics(value: String) {
                             diagnostics = value
                             emit(Phase.RECOGNIZING)
@@ -94,6 +113,16 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
             checkActive()
             val normalized = ChineseText.forRecognition(text,request.language,request.options.chineseScript)
             checkActive()
+            val total = android.os.SystemClock.elapsedRealtime()-start
+            metrics?.takeIf { it.initMs >= 0 && it.recognitionMs >= 0 && it.renderMs >= 0 }?.let {
+                performance = SpeechPerformance(comparisonKey,request.engine.name,request.modelId,request.acceleration.name,
+                    backend?.name ?: "UNKNOWN",reused,if(request.acceleration == SpeechCore.Acceleration.VULKAN)
+                        request.options.vulkanProfile.name else if(request.acceleration in listOf(SpeechCore.Acceleration.QNN_GPU,SpeechCore.Acceleration.QNN_HTP))
+                        request.qnn.toString() else "",processed,total,prepareMs,it)
+                diagnostics = listOf(diagnostics,"原生初始化 "+it.initMs+"ms","解码与推理 "+it.recognitionMs+"ms",
+                    "字幕生成 "+it.renderMs+"ms","写入 "+it.writeMs+"ms","采样峰值PSS "+it.sampledPeakPssKiB/1024+"MiB")
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+            }
             emit(Phase.COMPLETED)
             return normalized
         } catch (e: Exception) {

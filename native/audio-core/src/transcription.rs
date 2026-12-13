@@ -320,6 +320,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         if policy<0 || policy>>3>4 || (policy & 6)==6 || (preference!=1 && (policy& !1)!=0) {return Err("Invalid QNN policy".into());}
         if matches!(preference,1|2) && !matches!(engine,1|2) {return Err("QNN requires an ONNX engine".into());}
         if preference==3 && engine!=0{return Err("Vulkan requires Whisper".into());}
+        let init_clock=std::time::Instant::now();
         let mut files=vec![session_cache::FileKey::new(&model)?];
         if engine==1 || engine==2 {files.push(session_cache::FileKey::new(&tokens)?);}
         if engine==2{
@@ -364,16 +365,19 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             },
             _=>return Err("Backend unavailable".into()),
         }};
+        let init_ms=init_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
         env.call_method(&callback,"onSessionReused","(Z)V",&[JValue::Bool(if was_reused{1}else{0})]).map_err(|e|e.to_string())?;
         env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
         #[cfg(feature="whisper-vulkan")]
         if engine==0 { let _=whisper::take_dispatch_stats(); }
+        let recognition_clock=std::time::Instant::now();
         let shared=std::cell::RefCell::new(&mut env);
         let segments=recognize_file_with_options(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
         ).map_err(|e|format!("{e:?}"))?;
         drop(shared);
+        let recognition_ms=recognition_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
         #[cfg(feature="whisper-vulkan")]
         if engine==0 {
             let (cpu,gpu,other)=whisper::take_dispatch_stats();
@@ -381,7 +385,10 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
             let jstr=env.new_string(description).map_err(|e|e.to_string())?;
             env.call_method(&callback,"onDiagnostics","(Ljava/lang/String;)V",&[JValue::Object(jstr.as_ref())]).map_err(|e|e.to_string())?;
         }
+        let render_clock=std::time::Instant::now();
         let text=render(&segments,format).map_err(|e|format!("{e:?}"))?;
+        let render_ms=render_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        env.call_method(&callback,"onNativeTimings","(JJJ)V",&[JValue::Long(init_ms),JValue::Long(recognition_ms),JValue::Long(render_ms)]).map_err(|e|e.to_string())?;
         if reuse_session!=0 {session_cache::put(session_cache::Entry{key,backend,selected});}
         Ok(text)
     }));

@@ -84,6 +84,8 @@ object SpeechCore {
         fun onStage(stage: String) {}
         fun onHeartbeat(stage: String, idleMs: Long, memory: String) {}
         fun onDiagnostics(value: String) {}
+        fun onNativeTimings(initMs: Long, recognitionMs: Long, renderMs: Long) {}
+        fun onWorkerMetrics(metrics: WorkerMetrics) {}
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,
