@@ -47,16 +47,19 @@ internal fun SpeechPanel() {
         probing = true
         try {
             val snapshot = withContext(Dispatchers.IO) {
-                val problem = runCatching { QnnRuntime.initialize(context) }.exceptionOrNull()?.message
-                SpeechCore.Engine.entries.associateWith { SpeechCore.available(it) } to problem
+                val readiness = runCatching { QnnRuntime.initialize(context) }
+                val htpReady = readiness.getOrDefault(false)
+                val detected = SpeechCore.Engine.entries.associateWith { SpeechCore.available(it) }
+                val htpDetected = detected.values.any { SpeechCore.Acceleration.QNN_HTP in it }
+                val problem = readiness.exceptionOrNull()?.message ?: if(htpDetected && !htpReady) "HTP DSP 运行环境未准备成功" else null
+                detected.mapValues { (_,items) -> if(htpReady) items else items.filterNot { it == SpeechCore.Acceleration.QNN_HTP } } to problem
             }
             capabilities = snapshot.first
             probeStatus = snapshot.second
         } finally { probing = false }
     }
-    LaunchedEffect(engine, capabilities, probing) {
-        if (!probing && acceleration !in backends) acceleration = SpeechCore.Acceleration.AUTO
-    }
+    // Preserve explicit backend selection when a probe fails. Starting is disabled
+    // until the user selects a usable backend or successfully re-probes.
     var language by rememberSaveable { mutableStateOf(preferences.enum("language",SpeechCore.Language.AUTO)) }
     val languages = SpeechCore.languages(engine)
     LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
@@ -101,11 +104,14 @@ internal fun SpeechPanel() {
     }
     var revision by remember { mutableStateOf(0) }
     val downloaded = jobs.filter { it.kind == "模型下载" && it.finished }.map { it.id }
+    var modelLoadError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(engine, revision, downloaded) {
         val selectedEngine = engine
-        models = withContext(Dispatchers.IO) {
-            runCatching { SpeechModels.list(context).filter { runCatching { SpeechModels.open(context, it, selectedEngine) }.isSuccess } }.getOrElse { emptyList() }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { SpeechModels.list(context).filter { runCatching { SpeechModels.open(context, it, selectedEngine) }.isSuccess } }
         }
+        models = loaded.getOrElse { emptyList() }
+        modelLoadError = loaded.exceptionOrNull()?.message
         val saved = preferences.model(selectedEngine)
         modelId = saved.takeIf { it in models } ?: models.firstOrNull().orEmpty()
     }
@@ -163,8 +169,9 @@ internal fun SpeechPanel() {
         EngineTile("Whisper-ONNX","CPU / QNN · 实验性 GPU / NPU",engine == SpeechCore.Engine.WHISPER_ONNX,!busy,Modifier.fillMaxWidth()) {
             engine = SpeechCore.Engine.WHISPER_ONNX; acceleration = SpeechCore.Acceleration.AUTO
         }
-        if (models.isEmpty()) ParameterRow("离线模型","尚未安装 · 管理模型",!busy) { modelActions = true }
+        if (models.isEmpty()) ParameterRow("离线模型",if(modelLoadError == null) "尚未安装 · 管理模型" else "模型目录读取失败",!busy) { modelActions = true }
         else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it; preferences.saveModel(engine,it) }
+        modelLoadError?.let { Text(it,color = MaterialTheme.colorScheme.error,style = MaterialTheme.typography.bodySmall) }
         if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
         if (modelActions) FeatureSection("模型管理",when(engine) { SpeechCore.Engine.SHERPA -> "SenseVoice · ONNX 模型及词表"; SpeechCore.Engine.WHISPER_ONNX -> "Whisper · 编码器、解码器及词表"; else -> "Whisper · GGML 模型" }) {
             ModelStoragePanel(engine,modelId,!busy,revision) { revision++ }
@@ -172,7 +179,7 @@ internal fun SpeechPanel() {
             ModelDownloadPanel(engine,modelId,!busy) { revision++ }
             TextButton(onClick = { modelActions = false }) { Text("收起") }
         }
-        ParameterRow("推理后端",if (probing) "检测中…" else backendLabel(acceleration),!busy) { hardwareDialog = true }
+        ParameterRow("推理后端",if (probing) "检测中…" else backendLabel(acceleration) + if(acceleration !in backends) " · 未通过检测" else "",!busy) { hardwareDialog = true }
         if (hardwareDialog) AlertDialog(onDismissRequest = { hardwareDialog = false },title = { Text("硬件与推理加速") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 HardwareAccelerationPanel(engine,acceleration,capabilities,probing,probeStatus,!busy,
@@ -257,7 +264,7 @@ internal fun SpeechPanel() {
         val visibleStatus = task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() }
         if (visibleStatus.isNotBlank()) Text(visibleStatus)
         FeatureSection("识别结果","编辑、保存并导出文本或字幕") {
-        if (transcripts.isNotEmpty()) Choice("历史结果", transcripts.map { it.id }, latest?.id.orEmpty(), !busy) { selectedId = it }
+        if (transcripts.isNotEmpty()) ParameterChoice("历史结果", transcripts, latest ?: transcripts.last(), !busy,display = { it.title }) { selectedId = it.id }
         OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)
         OutlinedButton(enabled = !busy && latest != null, onClick = {
             val id = latest!!.id; val snapshot = result

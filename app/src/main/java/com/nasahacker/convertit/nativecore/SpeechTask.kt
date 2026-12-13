@@ -35,7 +35,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         try {
             checkActive()
             if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
-                QnnRuntime.initialize(context)
+                if(request.acceleration == SpeechCore.Acceleration.QNN_HTP) check(QnnRuntime.initialize(context)) { "HTP DSP 运行环境未准备成功" }
                 check(request.acceleration in SpeechCore.available(request.engine)) { "QNN 后端未通过运行库检测，请重新检测或选择 CPU" }
             }
             val lease = SpeechModels.acquire(context, request.modelId, request.engine)
@@ -54,9 +54,11 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 } else input.file
                 checkActive()
                 emit(Phase.RECOGNIZING)
-                val initStart = android.os.SystemClock.elapsedRealtime()
+                QnnArtifacts.withArtifacts {
+                checkActive()
                 val cache = QnnArtifacts.cacheDirectory(context,model,request,::active)
                 val profile = QnnArtifacts.profileDirectory(context,request)
+                val initStart = android.os.SystemClock.elapsedRealtime()
                 try {
                 val transcript = SpeechCore.transcribe(source, model.model, model.tokens, request.engine,
                     request.language, request.threads, request.format, request.acceleration, request.qnn, request.options, cache, profile, object : SpeechCore.Callback {
@@ -68,6 +70,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 diagnostics = if (profile != null) QnnArtifacts.summarize(profile) else ""
                 transcript
                 } finally { profile?.deleteRecursively() }
+                }
             }
             }
             checkActive()

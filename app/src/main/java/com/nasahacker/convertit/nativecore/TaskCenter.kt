@@ -109,14 +109,25 @@ object TaskCenter {
             if (p.stopped.get()) update(p.id) { it.copy(status = "已取消", finished = true) }
             else {
                 update(p.id) { it.copy(status = "运行中") }
-                val output = stored(p.id,p.work { message -> update(p.id) { it.copy(status = message) } })
-                update(p.id) { it.copy(status = if (output.summary.isBlank()) "已完成" else "已完成 · " + output.summary, finished = true, output = output) }
+                val output = stored(p.id,p.work { message -> update(p.id) { if (it.finished) it else it.copy(status = message) } })
+                complete(p,output)
             }
         } catch (e: Exception) {
             update(p.id) { it.copy(status = if (p.stopped.get()) "已取消" else e.message ?: "失败", finished = true) }
         } catch (e: LinkageError) {
             update(p.id) { it.copy(status = "原生库不可用", finished = true) }
         } finally { synchronized(this) { controls.remove(p.id) } }
+    }
+    @Synchronized private fun complete(p: Pending,output: Output) {
+        // A transcript has no external side effect: if cancelled before the
+        // completion transition, discard the private result. Installed models and
+        // exported audio may already have been published and must not be rolled back.
+        if (p.stopped.get() && output.format != null) {
+            if(output.stored) runCatching { AtomicFile(transcript(p.id)).delete() }
+            update(p.id) { it.copy(status = "已取消",finished = true,output = null) }
+        } else {
+            update(p.id) { it.copy(status = if (output.summary.isBlank()) "已完成" else "已完成 · " + output.summary, finished = true, output = output) }
+        }
     }
     @Synchronized fun readTranscript(id: String): String {
         val output = state.value.firstOrNull { it.id == id }?.output ?: error("结果已删除")
@@ -129,8 +140,8 @@ object TaskCenter {
         write(id,text)
         update(id) { it.copy(output = output.copy(value = "",stored = true)) }
     }
-    @Synchronized fun cancel(id: String) { controls[id]?.invoke() }
-    @Synchronized fun cancelAll() { controls.values.toList().forEach { it() } }
+    @Synchronized fun cancel(id: String) { if(state.value.any { it.id == id && !it.finished }) controls[id]?.invoke() }
+    @Synchronized fun cancelAll() { state.value.filter { !it.finished }.forEach { controls[it.id]?.invoke() } }
     @Synchronized fun remove(id: String) {
         val job = state.value.firstOrNull { it.id == id && it.finished } ?: return
         state.value = state.value.filterNot { it.id == id }

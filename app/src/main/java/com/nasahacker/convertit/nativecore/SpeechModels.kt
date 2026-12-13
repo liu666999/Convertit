@@ -73,13 +73,16 @@ object SpeechModels {
         val stage = File(parent,".speech-migrate-" + UUID.randomUUID())
         check(stage.mkdir())
         var published = false
+        val originalLocation = location(context)
         try {
-            for (id in list(context)) {
+            val ids = list(context)
+            for (id in ids) {
                 validateId(id)
                 val source = File(old,id)
                 val out = File(stage,id)
                 check(out.mkdir())
-                for (file in source.listFiles().orEmpty()) {
+                val sourceFiles = source.listFiles() ?: throw IOException("Cannot enumerate source model: $id")
+                for (file in sourceFiles) {
                     if (!active()) throw InterruptedIOException("Migration cancelled")
                     require(file.isFile && file.name in modelFiles) { "Unsupported model file: " + file.name }
                     val targetFile = File(out,file.name)
@@ -102,12 +105,13 @@ object SpeechModels {
             check(stage.renameTo(dest)) { "Cannot publish migrated models" }
             published = true
             if (!prefs(context).edit().putBoolean("external",target == Location.EXTERNAL).commit()) {
-                dest.deleteRecursively()
-                published = false
-                throw IOException("Cannot save storage preference")
+                // SharedPreferences may already have changed its in-memory value even
+                // when the disk write fails. Retain both verified copies regardless.
+                val rolledBack = prefs(context).edit().putBoolean("external",originalLocation == Location.EXTERNAL).commit()
+                throw IOException(if (rolledBack) "存储配置保存失败，已恢复原设置，两份模型均保留" else "存储配置写入失败，两个目录的模型均保留，请检查存储")
             }
-            // Remove only the model directories copied above, not unrelated files.
-            val removed = dest.listFiles().orEmpty().filter { it.isDirectory }.map { File(old,it.name).deleteRecursively() }.all { it }
+            // Never enumerate a possibly inaccessible destination to determine what to remove.
+            val removed = ids.map { File(old,it).deleteRecursively() }.all { it }
             return if (removed) "模型迁移完成" else "已切换存储，旧目录部分文件未能删除"
         } finally {
             if (!published) stage.deleteRecursively()
@@ -207,14 +211,16 @@ object SpeechModels {
             return open(context, id, engine)
         } finally { stage.deleteRecursively() }
     }
-    fun open(context: Context, id: String, engine: SpeechCore.Engine): Installed {
+    @Synchronized fun open(context: Context, id: String, engine: SpeechCore.Engine): Installed {
         validateId(id)
         val dir = File(root(context), id)
-        require(File(dir, "engine").readText() == engine.name)
+        val marker = File(dir,"engine")
+        require(marker.isFile && marker.length() in 1L..64L && marker.readText().trim() == engine.name) { "Invalid model engine marker" }
         val model = File(dir, "model")
-        val tokens = File(dir, "tokens.txt").takeIf { it.isFile }
-        require(model.isFile && (engine == SpeechCore.Engine.WHISPER || tokens != null))
-        require(engine != SpeechCore.Engine.WHISPER_ONNX || File(dir,"decoder.onnx").isFile)
+        val tokens = File(dir, "tokens.txt").takeIf { it.isFile && it.length()>0 }
+        require(model.isFile && model.length()>0 && (engine == SpeechCore.Engine.WHISPER || tokens != null)) { "Missing or empty model files" }
+        val decoder = File(dir,"decoder.onnx")
+        require(engine != SpeechCore.Engine.WHISPER_ONNX || (decoder.isFile && decoder.length()>0)) { "Missing or empty decoder" }
         return Installed(model, tokens)
     }
     data class RemoteSource(val url: String, val bytes: Long, val sha256: String, val gitBlobSha1: String? = null)
@@ -320,14 +326,14 @@ object SpeechModels {
         return dir.isDirectory && File(dir, "engine").isFile && dir.deleteRecursively()
     }
 
-    fun info(context: Context, id: String, engine: SpeechCore.Engine): ModelInfo {
+    @Synchronized fun info(context: Context, id: String, engine: SpeechCore.Engine): ModelInfo {
         val installed = open(context,id,engine)
         val dir = requireNotNull(installed.model.parentFile)
         val bytes = listOf("model","decoder.onnx","tokens.txt").sumOf { File(dir,it).length() }
         return ModelInfo(id,engine,bytes,dir.absolutePath)
     }
 
-    fun list(context: Context): List<String> = root(context).listFiles().orEmpty()
-        .filter { it.isDirectory && !it.name.startsWith(".") && File(it, "engine").isFile }
+    @Synchronized fun list(context: Context): List<String> = (root(context).listFiles() ?: throw IOException("Cannot read model store"))
+        .filter { it.isDirectory && it.name.matches(Regex("[A-Za-z0-9_-]{1,80}")) && File(it, "engine").isFile }
         .map { it.name }.sorted()
 }

@@ -6,10 +6,14 @@ import java.io.File
 import java.io.InterruptedIOException
 import java.security.MessageDigest
 import java.util.UUID
-import org.json.JSONArray
+import android.util.JsonReader
+import android.util.JsonToken
 
 /** Disposable artifacts separate from model storage and backups. */
 object QnnArtifacts {
+    // Protect all artifacts from eviction or user clearing during native use.
+    private val lifecycle = Any()
+    fun <T> withArtifacts(block: () -> T): T = synchronized(lifecycle) { block() }
     private fun root(context: Context) = File(context.cacheDir,"qnn-context-v1")
     private fun sha(md: MessageDigest) = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     private fun qnn(request: SpeechRequest) = request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)
@@ -46,7 +50,7 @@ object QnnArtifacts {
         if (!request.qnn.profiling || !qnn(request)) return null
         return File(context.cacheDir,"qnn-profile-"+UUID.randomUUID()).apply { check(mkdirs()) }
     }
-    fun clear(context: Context) {
+    fun clear(context: Context) = withArtifacts {
         SpeechCore.releaseSession()
         check(!root(context).exists() || root(context).deleteRecursively()) { "无法清除计算图缓存" }
     }
@@ -57,16 +61,41 @@ object QnnArtifacts {
         for(file in dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }) {
             if(file.length()>64L*1024*1024) { incomplete=true; continue }
             try {
-                val entries=JSONArray(file.readText())
-                for(i in 0 until entries.length()) {
-                    val event=entries.optJSONObject(i) ?: continue
-                    if(event.optString("cat")!="Node" || !event.optString("name").endsWith("_kernel_time")) continue
-                    val provider=event.optJSONObject("args")?.optString("provider").orEmpty()
-                    if(provider.isBlank()) continue
-                    val duration=event.optDouble("dur",0.0)
-                    if(!duration.isFinite() || duration<0) continue
-                    providers.getOrPut(provider){Counts()}.apply { events++; micros+=duration }
+                // Stream event objects rather than allocating the entire profile and JSON tree.
+                val local = linkedMapOf<String,Counts>()
+                JsonReader(file.reader(Charsets.UTF_8)).use { reader ->
+                    fun stringValue(): String = if(reader.peek()==JsonToken.STRING) reader.nextString() else { reader.skipValue(); "" }
+                    reader.beginArray()
+                    while(reader.hasNext()) {
+                        if(reader.peek()!=JsonToken.BEGIN_OBJECT){ reader.skipValue(); continue }
+                        var category=""
+                        var name=""
+                        var provider=""
+                        var duration=Double.NaN
+                        reader.beginObject()
+                        while(reader.hasNext()) when(reader.nextName()) {
+                            "cat" -> category=stringValue()
+                            "name" -> name=stringValue()
+                            "dur" -> if(reader.peek()==JsonToken.NUMBER) duration=reader.nextDouble() else reader.skipValue()
+                            "args" -> if(reader.peek()==JsonToken.BEGIN_OBJECT) {
+                                reader.beginObject()
+                                while(reader.hasNext()) {
+                                    if(reader.nextName()=="provider") provider=stringValue() else reader.skipValue()
+                                }
+                                reader.endObject()
+                            } else reader.skipValue()
+                            else -> reader.skipValue()
+                        }
+                        reader.endObject()
+                        if(category=="Node" && name.endsWith("_kernel_time") && provider.isNotBlank() && duration.isFinite() && duration>=0) {
+                            local.getOrPut(provider){Counts()}.apply { events++; micros+=duration }
+                        }
+                    }
+                    reader.endArray()
+                    check(reader.peek()==JsonToken.END_DOCUMENT)
                 }
+                // Merge only completely parsed traces.
+                local.forEach { (provider,count) -> providers.getOrPut(provider){Counts()}.apply { events+=count.events; micros+=count.micros } }
             } catch(_: Exception) { incomplete=true }
         }
         if(providers.isEmpty()) return "诊断：未取得可用算子执行事件"

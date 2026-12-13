@@ -7,11 +7,11 @@ import java.io.File
 /** QNN DSP libraries are assets, never mistaken for ARM64 ELF libraries. */
 object QnnRuntime {
     @Volatile private var prepared = false
-    @Synchronized fun initialize(context: Context) {
-        if (prepared) return
+    @Synchronized fun initialize(context: Context): Boolean {
+        if (prepared) return true
         val assets = context.assets
         val names = assets.list("qnn").orEmpty().filter { it.matches(Regex("libQnn[A-Za-z0-9_]*Skel\\.so")) }
-        if (names.isEmpty()) { prepared = true; return }
+        if (names.isEmpty()) return false
         val directory = File(context.filesDir,"qnn-dsp-2.52.0")
         check(directory.isDirectory || directory.mkdirs())
         for (name in names) {
@@ -30,5 +30,6 @@ object QnnRuntime {
         android.system.Os.setenv("ADSP_LIBRARY_PATH",path,true)
         android.system.Os.setenv("LD_LIBRARY_PATH","$nativeDir:/vendor/lib64:/system/lib64",false)
         prepared = SpeechCore.configureQnn(path)
+        return prepared
     }
 }

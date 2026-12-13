@@ -5,6 +5,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
+#include <exception>
+#include <stdio.h>
 
 // Flags: bit 0 = strict, bits 1-2 = precision, bits 3-5 = HTP performance.
 static std::string qnn_provider(int backend,int policy) {
@@ -34,18 +36,26 @@ int convertit_sherpa_qnn_flags() {
     } catch (...) { return 0; }
 }
 const void *convertit_sherpa_qnn_open(const char *model,const char *tokens,const char *language,int32_t threads,int backend,int policy) {
-    if(backend!=1 && backend!=2) return nullptr;
-    if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) return nullptr;
-    const auto provider=qnn_provider(backend,policy);
-    if(provider.empty()) return nullptr;
-    return convertit_sherpa_open_provider(model,tokens,language,threads,provider.c_str());
+    convertit_sherpa_set_error("");
+    try {
+        if(backend!=1 && backend!=2) {convertit_sherpa_set_error("Invalid QNN backend");return nullptr;}
+        if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) {convertit_sherpa_set_error("QNN provider/backend library unavailable");return nullptr;}
+        const auto provider=qnn_provider(backend,policy);
+        if(provider.empty()) {convertit_sherpa_set_error("Invalid QNN session policy");return nullptr;}
+        return convertit_sherpa_open_provider(model,tokens,language,threads,provider.c_str());
+    } catch(const std::exception &e){convertit_sherpa_set_error(e.what());return nullptr;}
+      catch(...){convertit_sherpa_set_error("Unknown QNN initialization error");return nullptr;}
 }
 }
 
 extern "C" const void *convertit_sherpa_whisper_qnn_open(const char *encoder,const char *decoder,const char *tokens,const char *language,int32_t threads,int backend,int policy){
-    if(backend!=1 && backend!=2) return nullptr;
-    if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) return nullptr;
-    const auto provider=qnn_provider(backend,policy);
-    if(provider.empty()) return nullptr;
-    return convertit_sherpa_whisper_open_provider(encoder,decoder,tokens,language,threads,provider.c_str());
+    convertit_sherpa_set_error("");
+    try {
+        if(backend!=1 && backend!=2) {convertit_sherpa_set_error("Invalid QNN backend");return nullptr;}
+        if(!(convertit_sherpa_qnn_flags() & (1<<(backend-1)))) {convertit_sherpa_set_error("QNN provider/backend library unavailable");return nullptr;}
+        const auto provider=qnn_provider(backend,policy);
+        if(provider.empty()) {convertit_sherpa_set_error("Invalid QNN session policy");return nullptr;}
+        return convertit_sherpa_whisper_open_provider(encoder,decoder,tokens,language,threads,provider.c_str());
+    } catch(const std::exception &e){convertit_sherpa_set_error(e.what());return nullptr;}
+      catch(...){convertit_sherpa_set_error("Unknown QNN initialization error");return nullptr;}
 }
