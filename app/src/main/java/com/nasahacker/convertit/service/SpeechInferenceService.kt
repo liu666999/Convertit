@@ -24,6 +24,15 @@ class SpeechInferenceService : Service() {
         val death = IBinder.DeathRecipient { Process.killProcess(Process.myPid()) }
         @Volatile var finished = false
         var heartbeat: ScheduledFuture<*>? = null
+        var cancellationDeadline: ScheduledFuture<*>? = null
+        @Synchronized fun finish() {
+            finished = true
+            heartbeat?.cancel(false)
+            cancellationDeadline?.cancel(false)
+        }
+        @Synchronized fun terminateIfRunning() {
+            if (!finished) Process.killProcess(Process.myPid())
+        }
     }
     private var active: Active? = null
     private var resetOwner: IBinder? = null
@@ -37,7 +46,10 @@ class SpeechInferenceService : Service() {
 
     private fun respond(reply: Messenger, code: Int, payload: Bundle = Bundle()) {
         try { reply.send(Message.obtain(null,code).apply { data = payload }) }
-        catch (_: RemoteException) { Process.killProcess(Process.myPid()) }
+        catch (_: RemoteException) {
+            // A late informational heartbeat must not kill a subsequently reused worker.
+            if (code != SpeechProcess.HEARTBEAT) Process.killProcess(Process.myPid())
+        }
     }
 
     private fun handle(msg: Message) {
@@ -55,11 +67,11 @@ class SpeechInferenceService : Service() {
             if (running.reply.binder != reply.binder) return
             if (running.cancelled.compareAndSet(false,true)) {
                 // Independent of native worker and main handler after cancellation is accepted.
-                monitor.schedule({ if (!running.finished) Process.killProcess(Process.myPid()) },10,TimeUnit.SECONDS)
+                running.cancellationDeadline = monitor.schedule({ running.terminateIfRunning() },10,TimeUnit.SECONDS)
             }
             if (msg.what == SpeechProcess.TERMINATE) {
                 Log.w("ConvertItSpeech","Terminating unresponsive inference process on client request")
-                Process.killProcess(Process.myPid())
+                running.terminateIfRunning()
             }
             return
         }
@@ -116,8 +128,7 @@ class SpeechInferenceService : Service() {
                 code = SpeechProcess.ERROR
                 Bundle().apply { putString("error",(e.message ?: "原生运行库加载失败").take(8192)) }
             }
-            running.finished = true
-            running.heartbeat?.cancel(false)
+            running.finish()
             val reset = code == SpeechProcess.ERROR && command == SpeechProcess.RUN &&
                 request.getInt("acceleration") == SpeechCore.Acceleration.VULKAN.ordinal
             if (reset) result.putBoolean("reset",true)

@@ -147,7 +147,7 @@ object SpeechProcess {
                     PROGRESS -> {
                         val ms = msg.data.getLong("ms")
                         watchdog.progress(ms, now)
-                        callback?.onProgress(ms)
+                        if (cancelAt == 0L) callback?.onProgress(ms)
                     }
                     STAGE -> {
                         val stage = msg.data.getString("stage").orEmpty()
@@ -156,7 +156,10 @@ object SpeechProcess {
                     }
                     HEARTBEAT -> if (cancelAt == 0L) callback?.onHeartbeat(lastStage,
                         watchdog.idle(now),msg.data.getString("memory").orEmpty())
-                    BACKEND -> { watchdog.stage(now); callback?.onBackend(msg.data.getInt("backend")) }
+                    BACKEND -> if (cancelAt == 0L) {
+                        watchdog.stage(now)
+                        callback?.onBackend(msg.data.getInt("backend"))
+                    }
                     REUSED -> callback?.onSessionReused(msg.data.getBoolean("reused"))
                 }
             }
