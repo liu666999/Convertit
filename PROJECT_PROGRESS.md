@@ -208,3 +208,7 @@ Persist requested recognition options independently of a transient hardware prob
 
 ## Build verification begins (2026-12-13)
 Resume unified ARM64 push builds on feature/qnn-2.52-upgrade after the planned source audit. Enable Vulkan and QNN using the existing push defaults; retain other workflow branch exclusions. Run the synthetic ELF helper tests before native compilation. This commit requests a build, not proof that a runner has completed or that an APK exists. Device verification remains pending.
+
+
+## Build retry 1 (2026-12-13)
+Run 49067849323 passed Whisper Vulkan compilation, QNN AAR extraction and ELF checks, then failed in the SenseVoice source transform (one-space continuation indentation mismatch). Match exactly one pinned session initialization with whitespace-tolerant continuation indentation. Checked the remaining source anchors against the pinned Sherpa revision: the two Whisper constructor anchors occur twice by design, in the ordinary recognition and language-identification constructors respectively; the existing first-match transform targets ordinary recognition. No provider, model or runtime change. Push requests the unified build retry. APK and device verification pending.

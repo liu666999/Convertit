@@ -201,8 +201,13 @@ def whisper(text):
 def sense(text):
     text = once(text,'    auto buf = ReadFile(config_.sense_voice.model);\n    Init(buf.data(), buf.size());',
         '    if (ConvertitIsQnn(config_.provider)) {\n      sess_ = ConvertitOpenQnnFile(env_,config_.sense_voice.model,config_,"sensevoice");\n      Init(nullptr,0);\n    } else {\n      auto buf = ReadFile(config_.sense_voice.model);\n      Init(buf.data(), buf.size());\n    }')
-    text = once(text,'    sess_ = std::make_unique<Ort::Session>(env_, model_data, model_data_length,\n                                            sess_opts_);',
-        '    if (!sess_) sess_ = std::make_unique<Ort::Session>(env_, model_data, model_data_length,\n                                            sess_opts_);')
+    # Match exactly one session initializer, independent of continuation indentation.
+    import re
+    pattern = r"(?m)^    sess_ = std::make_unique<Ort::Session>\(env_, model_data, model_data_length,\n[ \t]+sess_opts_\);"
+    text, changed = re.subn(pattern,
+        "    if (!sess_) {\n      sess_ = std::make_unique<Ort::Session>(env_, model_data, model_data_length,\n                                             sess_opts_);\n    }", text)
+    if changed != 1:
+        raise SystemExit("Unexpected SenseVoice session initialization: " + str(changed))
     return once(text,'  const OfflineSenseVoiceModelMetaData &GetModelMetadata() const {',
         '  ~Impl() { ConvertitFinishProfile(sess_.get()); }\n\n  const OfflineSenseVoiceModelMetaData &GetModelMetadata() const {')
 edit_model("offline-whisper-model.cc",whisper)
