@@ -63,6 +63,8 @@ internal fun SpeechPanel() {
     // until the user selects a usable backend or successfully re-probes.
     var language by rememberSaveable { mutableStateOf(preferences.enum("language",SpeechCore.Language.AUTO)) }
     val languages = SpeechCore.languages(engine)
+    val scriptChoices = remember { ChineseText.available() }
+    var chineseScript by rememberSaveable { mutableStateOf(preferences.enum("chineseScript",ChineseText.defaultScript()).takeIf { it in scriptChoices } ?: ChineseText.defaultScript()) }
     LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
     var chunkSeconds by rememberSaveable { mutableStateOf(preferences.number("chunk",30).coerceIn(5,30)) }
     var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
@@ -74,9 +76,9 @@ internal fun SpeechPanel() {
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
-    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,probing) {
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,probing) {
         if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -216,6 +218,11 @@ internal fun SpeechPanel() {
             if (acceleration == SpeechCore.Acceleration.QNN_HTP) Text("精度设置不会重新量化模型。INT8/INT4 取决于模型本身及运行库支持。",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         ParameterChoice("识别语言",languages,language,!busy,display = { it.label }) { language = it }
+        if(ChineseText.appliesTo(language)) {
+            ParameterChoice("中文字形",scriptChoices,chineseScript,!busy,display = { it.label }) { chineseScript = it }
+            if(scriptChoices.size == 1) Text("当前系统没有可用的离线简繁转换组件，保留原文。",style = MaterialTheme.typography.bodySmall)
+            else if(language == SpeechCore.Language.AUTO && chineseScript != SpeechCore.ChineseScript.ORIGINAL) Text("自动识别模式下，结果中的汉字会转换为所选字形；识别日语请指定日语或保留原文。",style = MaterialTheme.typography.bodySmall)
+        }
         ParameterRow("识别分段与静音过滤","${chunkSeconds}s · " + if(skipQuiet) "静音过滤" else "完整识别",!busy) { advancedRecognition = true }
         if (advancedRecognition) AlertDialog(onDismissRequest = { advancedRecognition = false },title = { Text("识别高级设置") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -248,7 +255,7 @@ internal fun SpeechPanel() {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript)))
                 val selectedFormat = format
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
@@ -276,6 +283,21 @@ internal fun SpeechPanel() {
             val id = latest!!.id; val snapshot = result
             scope.launch { try { withContext(Dispatchers.IO) { TaskCenter.saveTranscript(id,snapshot) }; status = "已保存修改" } catch (e: Exception) { status = e.message ?: "保存失败" } }
         }) { Text("保存修改") }
+        if(scriptChoices.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            scriptChoices.filter { it != SpeechCore.ChineseScript.ORIGINAL }.forEach { target ->
+                OutlinedButton(enabled = !busy && result.isNotBlank(),onClick = {
+                    val snapshot = result
+                    exporting = true
+                    scope.launch {
+                        try {
+                            result = withContext(Dispatchers.IO) { ChineseText.convert(snapshot,target) }
+                            status = "已转换为"+target.label+"，可保存修改或导出"
+                        } catch(e: Exception) { status = e.message ?: "字形转换失败" }
+                        finally { exporting = false }
+                    }
+                },modifier = Modifier.weight(1f)) { Text(if(target == SpeechCore.ChineseScript.SIMPLIFIED) "转简体" else "转繁体") }
+            }
+        }
         OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = !busy && result.isNotBlank(),onClick = {
             val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("识别结果",result))

@@ -76,8 +76,10 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
             }
             }
             checkActive()
+            val normalized = ChineseText.forRecognition(text,request.language,request.options.chineseScript)
+            checkActive()
             emit(Phase.COMPLETED)
-            return text
+            return normalized
         } catch (e: Exception) {
             emit(if (active()) Phase.FAILED else Phase.CANCELLED)
             throw e

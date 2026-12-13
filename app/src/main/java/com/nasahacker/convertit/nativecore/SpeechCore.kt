@@ -31,7 +31,8 @@ object SpeechCore {
     }
     fun languages(engine: Engine): List<Language> = if (engine == Engine.SHERPA) Language.entries.take(6)
         else Language.entries.filter { it != Language.CANTONESE }
-    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false) {
+    enum class ChineseScript(val label: String) { SIMPLIFIED("简体中文"), TRADITIONAL("繁体中文"), ORIGINAL("保留模型原文") }
+    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false, val chineseScript: ChineseScript = ChineseText.defaultScript()) {
         init { require(chunkSeconds in 5..30) }
     }
     enum class Format { TXT, SRT, VTT }
