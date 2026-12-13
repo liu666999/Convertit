@@ -8,6 +8,7 @@ import android.util.Log
 import com.nasahacker.convertit.nativecore.QnnRuntime
 import com.nasahacker.convertit.nativecore.SpeechCore
 import com.nasahacker.convertit.nativecore.SpeechProcess
+import com.nasahacker.convertit.nativecore.VulkanCompatibility
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -19,11 +20,17 @@ class SpeechInferenceService : Service() {
         val death = IBinder.DeathRecipient { Process.killProcess(Process.myPid()) }
     }
     private var active: Active? = null
+    private var resetOwner: IBinder? = null
+    private var poisoned = false
     private val handler = Handler(Looper.getMainLooper()) { msg ->
         handle(msg)
         true
     }
     private val messenger = Messenger(handler)
+    override fun onCreate() {
+        super.onCreate()
+        VulkanCompatibility.configure()
+    }
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     private fun respond(reply: Messenger, code: Int, payload: Bundle = Bundle()) {
@@ -33,6 +40,14 @@ class SpeechInferenceService : Service() {
 
     private fun handle(msg: Message) {
         val reply = msg.replyTo ?: return
+        if (msg.what == SpeechProcess.RESET) {
+            if (active == null && resetOwner == reply.binder) Process.killProcess(Process.myPid())
+            return
+        }
+        if (poisoned) {
+            Process.killProcess(Process.myPid())
+            return
+        }
         if (msg.what == SpeechProcess.CANCEL || msg.what == SpeechProcess.TERMINATE) {
             val running = active ?: return
             if (running.reply.binder != reply.binder) return
@@ -71,7 +86,16 @@ class SpeechInferenceService : Service() {
                 code = SpeechProcess.ERROR
                 Bundle().apply { putString("error",(e.message ?: "原生运行库加载失败").take(8192)) }
             }
+            val reset = code == SpeechProcess.ERROR && command == SpeechProcess.RUN &&
+                request.getInt("acceleration") == SpeechCore.Acceleration.VULKAN.ordinal
+            if (reset) result.putBoolean("reset",true)
             handler.post {
+                if (reset) {
+                    poisoned = true
+                    resetOwner = reply.binder
+                    // Also retire the worker if the client disappears before acknowledging.
+                    handler.postDelayed({ Process.killProcess(Process.myPid()) },5000)
+                }
                 active = null
                 runCatching { reply.binder.unlinkToDeath(running.death,0) }
                 respond(reply,code,result)

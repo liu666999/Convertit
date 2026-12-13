@@ -13,7 +13,7 @@ void set_error(const char *text) noexcept {
     const char *message=text?text:"Unknown Whisper error";
     const bool lost=std::strstr(message,"ErrorDeviceLost") || std::strstr(message,"VK_ERROR_DEVICE_LOST");
     if(lost) {
-        std::snprintf(last_error,sizeof(last_error),"Vulkan device lost; GPU inference failed, try CPU or restart app before retrying: %s",message);
+        std::snprintf(last_error,sizeof(last_error),"Vulkan device lost; GPU inference failed; worker must be recreated before retrying: %s",message);
     } else {
         std::snprintf(last_error,sizeof(last_error),"%s",message);
     }
@@ -56,7 +56,22 @@ void *convertit_whisper_open_device(const char *model,int device) {
 #ifdef __ANDROID__
         whisper_log_set(whisper_android_log,nullptr);
 #endif
-        if(device < -1 || (device >= 0 && device >= convertit_whisper_vulkan_devices())) {set_error("Requested Vulkan device unavailable");return nullptr;}
+        if(device < -1) {set_error("Invalid Whisper device index");return nullptr;}
+        if(device >= 0 && device >= convertit_whisper_vulkan_devices()) {
+            if(!last_error[0])set_error("Requested Vulkan device unavailable");
+            return nullptr;
+        }
+#ifdef CONVERTIT_VULKAN
+        if(device >= 0) {
+            char description[256]={0};
+            size_t nominal_free=0,heap_size=0;
+            ggml_backend_vk_get_device_description(device,description,sizeof(description));
+            ggml_backend_vk_get_device_memory(device,&nominal_free,&heap_size);
+            char diagnostic[512];
+            std::snprintf(diagnostic,sizeof(diagnostic),"Vulkan device %d: %s; reported local heap capacity=%llu bytes (not live free memory)",device,description,static_cast<unsigned long long>(heap_size));
+            stage(diagnostic);
+        }
+#endif
         auto params=whisper_context_default_params();
         params.use_gpu=device>=0;
         params.flash_attn=false; // conservative compatibility; not a proven driver fix
@@ -93,7 +108,9 @@ int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *langu
     params.abort_callback=should_abort;
     params.abort_callback_user_data=&state;
     auto *w=static_cast<whisper_context *>(ctx);
-    stage("Whisper inference started");
+    char diagnostic[128];
+    std::snprintf(diagnostic,sizeof(diagnostic),"Whisper inference started: samples=%d threads=%d",count,threads);
+    stage(diagnostic);
     int ret=whisper_full(w,params,pcm,count);
     stage("Whisper inference returned");
     if(ret!=0){set_error("whisper_full returned an error; see native log");return ret;}

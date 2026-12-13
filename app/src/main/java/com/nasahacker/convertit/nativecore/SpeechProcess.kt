@@ -20,6 +20,7 @@ object SpeechProcess {
     internal const val RELEASE = 3
     internal const val CANCEL = 4
     internal const val TERMINATE = 5
+    internal const val RESET = 6
     internal const val DONE = 10
     internal const val ERROR = 11
     internal const val PROGRESS = 12
@@ -100,8 +101,18 @@ object SpeechProcess {
                         return@synchronized msg.data
                     }
                     ERROR -> {
+                        val error = msg.data.getString("error") ?: "独立语音推理失败"
+                        if (msg.data.getBoolean("reset")) {
+                            // The worker finished touching files before ERROR; discard its global Vulkan state.
+                            try { send(RESET) } catch (_: WorkerLost) { /* Already exited. */ }
+                            val resetDeadline = SystemClock.elapsedRealtime() + 10000
+                            while (remote.isBinderAlive && SystemClock.elapsedRealtime() < resetDeadline) {
+                                if (next()?.what == LOST) break
+                            }
+                            if (remote.isBinderAlive) throw WorkerLost("$error；推理进程重置未确认")
+                        }
                         if (cancelAt != 0L) throw InterruptedIOException("语音操作已取消或超时")
-                        throw IOException(msg.data.getString("error") ?: "独立语音推理失败")
+                        throw IOException(error)
                     }
                     PROGRESS -> callback?.onProgress(msg.data.getLong("ms"))
                     BACKEND -> callback?.onBackend(msg.data.getInt("backend"))
