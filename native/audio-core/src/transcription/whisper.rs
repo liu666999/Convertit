@@ -8,6 +8,8 @@ extern "C" {
     fn convertit_whisper_open_device(model:*const c_char,device:i32)->*mut c_void;
     fn convertit_whisper_close(ctx:*mut c_void);
     fn convertit_whisper_last_error()->*const c_char;
+    #[cfg(feature="whisper-vulkan")]
+    fn convertit_ggml_dispatch_stats(cpu:*mut u64,gpu:*mut u64,other:*mut u64);
     fn convertit_whisper_run(ctx:*mut c_void,pcm:*const f32,count:i32,language:*const c_char,threads:i32,
         sink:extern "C" fn(*mut c_void,i64,i64,*const c_char)->i32,
         cancel:extern "C" fn(*mut c_void)->i32,opaque:*mut c_void)->i32;
@@ -40,6 +42,12 @@ extern "C" fn collect(p:*mut c_void,start:i64,end:i64,text:*const c_char)->i32{
         Some(())
     }));
     if matches!(result,Ok(Some(()))){0}else{s.error=Some(Error::InvalidSegment);1}
+}
+#[cfg(feature="whisper-vulkan")]
+pub fn take_dispatch_stats()->(u64,u64,u64){
+    let (mut cpu,mut gpu,mut other)=(0,0,0);
+    unsafe{convertit_ggml_dispatch_stats(&mut cpu,&mut gpu,&mut other)};
+    (cpu,gpu,other)
 }
 pub fn vulkan_device_count()->u32{unsafe{convertit_whisper_vulkan_devices()}.max(0) as u32}
 impl Context{

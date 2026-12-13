@@ -307,7 +307,7 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let timestamp_key="CONVERTIT_WHISPER_TIMESTAMPS";
         artifacts.0.push((timestamp_key,std::env::var_os(timestamp_key)));
         std::env::set_var(timestamp_key,if whisper_timestamps{"1"}else{"0"});
-        let reuse_session=if profile_dir.is_empty(){reuse_session}else{0};
+        let reuse_session=if profile_dir.is_empty() && preference!=3{reuse_session}else{0};
         let model:String=env.get_string(&model).map_err(|e|e.to_string())?.into();
         let tokens:String=env.get_string(&tokens).map_err(|e|e.to_string())?.into();
         let language=match language{0=>Language::Auto,1=>Language::Chinese,2=>Language::English,3=>Language::Japanese,4=>Language::Korean,5=>Language::Cantonese,6=>Language::French,7=>Language::German,8=>Language::Spanish,9=>Language::Russian,10=>Language::Italian,11=>Language::Portuguese,12=>Language::Thai,13=>Language::Vietnamese,14=>Language::Indonesian,15=>Language::Arabic,16=>Language::Hindi,17=>Language::Turkish,_=>return Err("Invalid language".into())};
@@ -366,11 +366,21 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         }};
         env.call_method(&callback,"onSessionReused","(Z)V",&[JValue::Bool(if was_reused{1}else{0})]).map_err(|e|e.to_string())?;
         env.call_method(&callback,"onBackend","(I)V",&[JValue::Int(selected)]).map_err(|e|e.to_string())?;
+        #[cfg(feature="whisper-vulkan")]
+        if engine==0 { let _=whisper::take_dispatch_stats(); }
         let shared=std::cell::RefCell::new(&mut env);
         let segments=recognize_file_with_options(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
         ).map_err(|e|format!("{e:?}"))?;
+        drop(shared);
+        #[cfg(feature="whisper-vulkan")]
+        if engine==0 {
+            let (cpu,gpu,other)=whisper::take_dispatch_stats();
+            let description=format!("GGML 调度提交节点 CPU {cpu} / GPU {gpu} / 其他 {other}（非硬件利用率）");
+            let jstr=env.new_string(description).map_err(|e|e.to_string())?;
+            env.call_method(&callback,"onDiagnostics","(Ljava/lang/String;)V",&[JValue::Object(jstr.as_ref())]).map_err(|e|e.to_string())?;
+        }
         let text=render(&segments,format).map_err(|e|format!("{e:?}"))?;
         if reuse_session!=0 {session_cache::put(session_cache::Entry{key,backend,selected});}
         Ok(text)

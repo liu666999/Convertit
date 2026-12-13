@@ -261,7 +261,7 @@ internal fun SpeechPanel() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("复用模型会话",Modifier.weight(1f)); Switch(reuseSession,{reuseSession = it},enabled = !busy)
                 }
-                Text("进程存活时可复用相同模型会话，空闲30秒自动释放；Vulkan 暂不复用。默认关闭。",style = MaterialTheme.typography.bodySmall)
+                Text("成功识别后保持推理服务绑定，空闲30秒自动释放；系统仍可能回收进程。Vulkan 和诊断分析任务不复用。默认关闭。",style = MaterialTheme.typography.bodySmall)
                 TextButton(enabled = !busy,onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { SpeechProcess.releaseSession(context) } }.onSuccess { status = "已释放模型会话" }.onFailure { status = it.message ?: "释放失败" } } }) { Text("立即释放模型内存") }
             } },confirmButton = { TextButton(onClick = { advancedRecognition = false }) { Text("完成") } })
         ParameterRow("推理线程",threads,!busy) { threadDialog = true }

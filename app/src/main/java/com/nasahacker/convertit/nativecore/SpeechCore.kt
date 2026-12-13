@@ -83,6 +83,7 @@ object SpeechCore {
         fun onSessionReused(reused: Boolean) {}
         fun onStage(stage: String) {}
         fun onHeartbeat(stage: String, idleMs: Long, memory: String) {}
+        fun onDiagnostics(value: String) {}
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,
@@ -103,16 +104,17 @@ object SpeechCore {
         val task = worker.submit<String> {
             idleRelease?.cancel(false)
             idleRelease = null
+            val reusable = options.reuseSession && profileDir == null && acceleration != Acceleration.VULKAN
+            var succeeded = false
             try {
                 check(callback.keepGoing()) { "Recognition cancelled" }
-                transcribeNative(input.absolutePath, model.absolutePath,
+                val text = transcribeNative(input.absolutePath, model.absolutePath,
                     tokens?.absolutePath.orEmpty(), engine.ordinal, language.ordinal,
-                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, options.reuseSession && profileDir == null, options.whisperTimestamps && engine == Engine.WHISPER_ONNX, cacheDir?.absolutePath.orEmpty(), profileDir?.absolutePath.orEmpty(), callback)
-            } catch (e: Throwable) {
-                releaseOnWorker()
-                throw e
+                    threads, format.ordinal, acceleration.ordinal, qnn.nativeFlags(acceleration), options.chunkSeconds, options.skipQuietChunks, reusable, options.whisperTimestamps && engine == Engine.WHISPER_ONNX, cacheDir?.absolutePath.orEmpty(), profileDir?.absolutePath.orEmpty(), callback)
+                succeeded = true
+                text
             } finally {
-                if (options.reuseSession) idleRelease = worker.schedule({ releaseOnWorker(); idleRelease = null },30,TimeUnit.SECONDS)
+                if (succeeded && reusable) idleRelease = worker.schedule({ releaseOnWorker(); idleRelease = null },30,TimeUnit.SECONDS)
                 else releaseOnWorker()
             }
         }

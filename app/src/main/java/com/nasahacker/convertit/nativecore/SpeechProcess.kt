@@ -10,6 +10,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /** Small Binder control messages; audio/model paths and transcript file stay on disk.
@@ -28,9 +30,48 @@ object SpeechProcess {
     internal const val REUSED = 14
     internal const val STAGE = 15
     internal const val HEARTBEAT = 16
+    internal const val DIAGNOSTICS = 17
     private const val CONNECTED = 20
     private const val LOST = 21
     private val serial = Any()
+    // Keep a successful reusable worker bound through the idle window, without
+    // keeping a task's reply thread, callback or imported audio alive.
+    private val idleExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r,"ConvertIt-ASR-idle").apply { isDaemon = true }
+    }
+    private var held: Pair<Context,ServiceConnection>? = null
+    private var idleExpiry: ScheduledFuture<*>? = null
+    private var idleGeneration = 0L
+    private fun cancelIdleExpiry() {
+        idleGeneration++
+        idleExpiry?.cancel(false)
+        idleExpiry = null
+    }
+    private fun dropHeld() {
+        cancelIdleExpiry()
+        held?.let { (app,connection) -> runCatching { app.unbindService(connection) } }
+        held = null
+    }
+    private fun retainWorker(app: Context) {
+        if (held == null) {
+            val connection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName, service: IBinder) {}
+                override fun onServiceDisconnected(name: ComponentName) {}
+                override fun onBindingDied(name: ComponentName) {}
+                override fun onNullBinding(name: ComponentName) {}
+            }
+            if (!app.bindService(Intent(app,SpeechInferenceService::class.java),connection,Context.BIND_AUTO_CREATE)) {
+                runCatching { app.unbindService(connection) }
+                return
+            }
+            held = app to connection
+        }
+        cancelIdleExpiry()
+        val generation = idleGeneration
+        idleExpiry = idleExecutor.schedule({
+            synchronized(serial) { if (generation == idleGeneration) dropHeld() }
+        },30,TimeUnit.SECONDS)
+    }
 
     class WorkerLost(message: String) : IOException(message)
     data class Probe(val capabilities: Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>,
@@ -41,12 +82,19 @@ object SpeechProcess {
     private fun call(context: Context, command: Int, request: Bundle = Bundle(),
                      callback: SpeechCore.Callback? = null,
                      profile: VulkanProfile = VulkanProfile.AUTO): Bundle = synchronized(serial) {
+        cancelIdleExpiry()
         if (command != RELEASE) request.putInt("vulkanProfile",profile.ordinal)
-        try { callOnce(context,command,request,callback) }
-        catch (_: ProfileChanged) {
-            // The service rejected the command before native work began.
-            // Retry only the handshake mismatch, never a failed inference.
-            callOnce(context,command,request,callback)
+        try {
+            try { callOnce(context,command,request,callback) }
+            catch (_: ProfileChanged) {
+                // The service rejected the command before native work began.
+                // Retry only the handshake mismatch, never a failed inference.
+                dropHeld()
+                callOnce(context,command,request,callback)
+            }
+        } catch (e: Throwable) {
+            dropHeld()
+            throw e
         }
     }
 
@@ -127,6 +175,13 @@ object SpeechProcess {
                         ?: "独立语音推理进程异常退出或已终止，请检查日志后重试")
                     DONE -> {
                         if (cancelAt != 0L) throw InterruptedIOException(timeoutReason ?: "语音操作已取消")
+                        val reuse = command == RUN && request.getBoolean("reuse") &&
+                            request.getString("profile").isNullOrEmpty() &&
+                            request.getInt("acceleration") != SpeechCore.Acceleration.VULKAN.ordinal
+                        // Acquire the idle binding before dropping this request's binding.
+                        if (reuse) {
+                            runCatching { retainWorker(app) }.onFailure { dropHeld() }
+                        } else dropHeld()
                         return@synchronized msg.data
                     }
                     ERROR -> {
@@ -161,6 +216,7 @@ object SpeechProcess {
                         callback?.onBackend(msg.data.getInt("backend"))
                     }
                     REUSED -> callback?.onSessionReused(msg.data.getBoolean("reused"))
+                    DIAGNOSTICS -> if (cancelAt == 0L) callback?.onDiagnostics(msg.data.getString("diagnostics").orEmpty())
                 }
             }
             @Suppress("UNREACHABLE_CODE")

@@ -93,7 +93,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/whisper-prefix
-          key: whisper-arm64-ndk29-a8d002cfd879315632a579e73f0148d06959de36-headers1.4.313-vulkan-${{ env.ENABLE_VULKAN }}-strict-gpu-memory-budget-v3
+          key: whisper-arm64-ndk29-a8d002cfd879315632a579e73f0148d06959de36-headers1.4.313-vulkan-${{ env.ENABLE_VULKAN }}-strict-gpu-memory-budget-dispatch-v4
       - name: Prepare Vulkan tools
         if: env.ENABLE_VULKAN == 'true' && steps.whisper-cache.outputs.cache-hit != 'true'
         run: |

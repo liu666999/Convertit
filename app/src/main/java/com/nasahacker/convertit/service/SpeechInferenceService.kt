@@ -182,6 +182,8 @@ class SpeechInferenceService : Service() {
         val options = SpeechCore.RecognitionOptions(data.getInt("chunk"),data.getBoolean("quiet"),
             data.getBoolean("reuse"),data.getBoolean("timestamps"),SpeechCore.ChineseScript.entries[data.getInt("script")])
         var lastProgress = 0L
+        var lastProcessed = 0L
+        var sentProcessed = 0L
         stage("加载模型与初始化后端")
         val text = SpeechCore.transcribe(path("input"),path("model"),optional("tokens"),engine,
             SpeechCore.Language.entries[data.getInt("language")],data.getInt("threads"),
@@ -189,10 +191,12 @@ class SpeechInferenceService : Service() {
             object : SpeechCore.Callback {
                 override fun keepGoing() = !running.cancelled.get()
                 override fun onProgress(processedMs: Long) {
+                    lastProcessed = maxOf(lastProcessed,processedMs)
                     val now = SystemClock.elapsedRealtime()
                     if (now-lastProgress < 200) return
                     lastProgress = now
-                    respond(running.reply,SpeechProcess.PROGRESS,Bundle().apply { putLong("ms",processedMs) })
+                    sentProcessed = lastProcessed
+                    respond(running.reply,SpeechProcess.PROGRESS,Bundle().apply { putLong("ms",sentProcessed) })
                 }
                 override fun onBackend(backend: Int) {
                     respond(running.reply,SpeechProcess.BACKEND,Bundle().apply { putInt("backend",backend) })
@@ -200,8 +204,12 @@ class SpeechInferenceService : Service() {
                 }
                 override fun onSessionReused(reused: Boolean) = respond(running.reply,SpeechProcess.REUSED,
                     Bundle().apply { putBoolean("reused",reused) })
+                override fun onDiagnostics(value: String) = respond(running.reply,SpeechProcess.DIAGNOSTICS,
+                    Bundle().apply { putString("diagnostics",value.take(8192)) })
             })
         check(!running.cancelled.get()) { "识别已取消" }
+        if (lastProcessed > sentProcessed) respond(running.reply,SpeechProcess.PROGRESS,
+            Bundle().apply { putLong("ms",lastProcessed) })
         stage("写入识别结果")
         path("output").writeText(text,Charsets.UTF_8)
         return Bundle()

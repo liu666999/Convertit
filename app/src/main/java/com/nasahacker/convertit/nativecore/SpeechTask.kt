@@ -72,13 +72,17 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                             if(vulkan) VulkanRecovery.stage(context,value)
                             emit(Phase.RECOGNIZING)
                         }
+                        override fun onDiagnostics(value: String) {
+                            diagnostics = value
+                            emit(Phase.RECOGNIZING)
+                        }
                         override fun onHeartbeat(value: String, idleMs: Long, memory: String) {
                             runtime = listOf("本阶段/进度已等待 "+idleMs/1000+"s",memory).filter { it.isNotBlank() }.joinToString(" · ")
                             emit(Phase.RECOGNIZING)
                         }
                     })
                 stage = ""; runtime = ""
-                diagnostics = if (profile != null) QnnArtifacts.summarize(profile) else ""
+                if (profile != null) diagnostics = listOf(diagnostics,QnnArtifacts.summarize(profile)).filter { it.isNotBlank() }.joinToString(" · ")
                 transcript
                 } catch (e: SpeechProcess.WorkerLost) {
                     workerLost = true
