@@ -29,6 +29,10 @@ fn main() {
         if vulkan {bridge.define("CONVERTIT_VULKAN",None);}
         bridge.compile("convertit_whisper_bridge");
         println!("cargo:rustc-link-search=native={}",prefix.join("lib").display());
+        for lib in ["whisper","ggml","ggml-cpu","ggml-base"] {
+            println!("cargo:rerun-if-changed={}",prefix.join("lib").join(format!("lib{lib}.a")).display());
+        }
+        if vulkan {println!("cargo:rerun-if-changed={}",prefix.join("lib/libggml-vulkan.a").display());}
         for lib in ["whisper","ggml","ggml-cpu"] {println!("cargo:rustc-link-lib=static={lib}");}
         if vulkan {println!("cargo:rustc-link-lib=static=ggml-vulkan");}
         println!("cargo:rustc-link-lib=static=ggml-base");
@@ -41,6 +45,9 @@ fn main() {
         let prefix=PathBuf::from(env::var_os("SHERPA_PREFIX").expect("Set SHERPA_PREFIX to target-specific shared Sherpa-ONNX installation"));
         println!("cargo:rerun-if-changed=sherpa_bridge.c");
         println!("cargo:rerun-if-changed=sherpa_qnn_bridge.cpp");
+        for lib in ["libsherpa-onnx-c-api.so","libonnxruntime.so"] {
+            println!("cargo:rerun-if-changed={}",prefix.join("lib").join(lib).display());
+        }
         if env::var_os("CARGO_FEATURE_SHERPA_QNN").is_some(){
             cc::Build::new().cpp(true).std("c++17").include(prefix.join("include")).include(prefix.join("include/onnxruntime")).file("sherpa_qnn_bridge.cpp").compile("convertit_sherpa_bridge");
             println!("cargo:rustc-link-lib=dylib=onnxruntime");

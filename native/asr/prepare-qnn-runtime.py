@@ -6,6 +6,7 @@ import subprocess
 import sys
 import zipfile
 import re
+from elf_checks import check_elf_header
 
 root = pathlib.Path(sys.argv[1])
 for name in ("lib", "include", "assets"):
@@ -33,12 +34,11 @@ for remote, kind in coords:
             if p.name.endswith("Skel.so") and kind == "qnn":
                 data = archive.read(member)
                 # DSP ELF e_machine 164 (Hexagon).
-                if data[:4] == b"\x7fELF" and int.from_bytes(data[18:20],"little") == 164:
-                    save(root/"assets"/p.name,data)
+                check_elf_header(data,164,32,member)
+                save(root/"assets"/p.name,data)
             elif member.startswith("jni/arm64-v8a/") and p.suffix == ".so":
                 data = archive.read(member)
-                if data[:4] != b"\x7fELF" or int.from_bytes(data[18:20],"little") != 183:
-                    raise SystemExit(f"Unexpected ELF architecture: {member}")
+                check_elf_header(data,183,64,member)
                 if p.name not in ("libc++_shared.so","libonnxruntime4j_jni.so"):
                     save(root/"lib"/p.name,data)
             elif kind == "ort" and member.startswith("headers/") and p.suffix in (".h",".hpp"):

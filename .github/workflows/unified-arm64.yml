@@ -93,7 +93,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/whisper-prefix
-          key: whisper-arm64-ndk29-a8d002cfd879315632a579e73f0148d06959de36-headers1.4.313-vulkan-${{ env.ENABLE_VULKAN }}-strict-gpu-memory-budget-dispatch-timing-v6
+          key: whisper-arm64-ndk29-a8d002cfd879315632a579e73f0148d06959de36-headers1.4.313-vulkan-${{ env.ENABLE_VULKAN }}-patch-${{ hashFiles('native/audio-core/patches/require_whisper_gpu.py') }}
       - name: Prepare Vulkan tools
         if: env.ENABLE_VULKAN == 'true' && steps.whisper-cache.outputs.cache-hit != 'true'
         run: |
@@ -132,7 +132,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sherpa-qnn-prefix
-          key: sherpa-qnn-arm64-ndk29-5ce3d6d-ort1.29.0-qnn2.52.0-${{ hashFiles('native/asr/build-qnn-android.sh', 'native/asr/prepare-qnn-sherpa.py', 'native/asr/prepare-qnn-runtime.py') }}
+          key: sherpa-qnn-arm64-ndk29-5ce3d6d-ort1.29.0-qnn2.52.0-${{ hashFiles('native/asr/build-qnn-android.sh', 'native/asr/prepare-qnn-sherpa.py', 'native/asr/prepare-qnn-runtime.py', 'native/asr/check-qnn-runtime.py', 'native/asr/elf_checks.py') }}
       - name: Fetch official QNN AARs and build patched Sherpa
         if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
         run: |
@@ -141,6 +141,14 @@ jobs:
           git -C "$RUNNER_TEMP/sherpa-qnn" checkout --detach 5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f
           JOBS=4 bash native/asr/build-qnn-android.sh "$RUNNER_TEMP/sherpa-qnn" "$RUNNER_TEMP/qnn-runtime/include" "$RUNNER_TEMP/qnn-runtime/lib" "$ANDROID_NDK_HOME" "$RUNNER_TEMP/sherpa-qnn-prefix"
           cp -a "$RUNNER_TEMP/qnn-runtime/assets" "$RUNNER_TEMP/sherpa-qnn-prefix/"
+      - name: Verify restored or built QNN runtime
+        if: env.ENABLE_QNN == 'true'
+        run: |
+          python3 native/asr/check-qnn-runtime.py "$RUNNER_TEMP/sherpa-qnn-prefix/lib" htp
+          python3 native/asr/check-qnn-runtime.py "$RUNNER_TEMP/sherpa-qnn-prefix/lib" gpu
+          test -s "$RUNNER_TEMP/sherpa-qnn-prefix/include/onnxruntime/onnxruntime_c_api.h"
+          test -s "$RUNNER_TEMP/sherpa-qnn-prefix/include/onnxruntime/onnxruntime_cxx_api.h"
+          find "$RUNNER_TEMP/sherpa-qnn-prefix/assets" -name '*Skel.so' -type f -size +0c | grep .
       - name: Save QNN Sherpa prefix
         if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
