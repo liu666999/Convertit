@@ -1,9 +1,9 @@
 # Experimental QNN 2.52 / Vulkan validation gates
 
-Status: **source changes only**. Do not infer that Device Lost or hardware execution is fixed. No new build has been requested.
+Status: **entering build verification**. Do not infer that Device Lost or hardware execution is fixed.
 
 ## Build gate
-- Manually dispatch Unified ARM64 application on feature/qnn-2.52-upgrade, with Vulkan and QNN enabled, when compilation is authorized.
+- Unified ARM64 application now runs on qualifying pushes to feature/qnn-2.52-upgrade (Vulkan and QNN enabled), or via manual dispatch. Other experimental-branch push workflows remain suppressed.
 - Confirm pinned Whisper patch applies, patched Sherpa links, Kotlin and Rust signatures match, unit tests pass, and APK is produced.
 - Confirm final APK ARM64 libraries, 16 KiB LOAD alignment, zipalign, defined JNI exports, runtime dependencies and Hexagon assets.
 - If compilation fails, retain exact first error and run ID; make a targeted fix before rerunning.

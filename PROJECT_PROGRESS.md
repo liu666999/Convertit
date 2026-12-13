@@ -204,3 +204,7 @@ Contain Sherpa C++ destructor/stream/result cleanup exceptions before the Rust b
 
 ## Source audit batch 4: settings, UI and task history (2026-12-13)
 Persist requested recognition options independently of a transient hardware probe; retain timestamp preference even when unavailable. Gate inference on model list matching current engine and refresh revision, gate transcript actions on the loaded record, and serialize save actions with UI busy state. Store benchmark report payloads in existing atomic private task files rather than SharedPreferences; migrate old inline reports on restore and export by record ID. Catch task assertion failures without silently stopping the FIFO consumer. Include app update time in comparison keys to avoid cross-build comparisons under unchanged version names. Add manual build and SM8850 device validation checklist. This closes the planned source audit batches, not a guarantee of compile or runtime correctness. No compilation or device testing initiated.
+
+
+## Build verification begins (2026-12-13)
+Resume unified ARM64 push builds on feature/qnn-2.52-upgrade after the planned source audit. Enable Vulkan and QNN using the existing push defaults; retain other workflow branch exclusions. Run the synthetic ELF helper tests before native compilation. This commit requests a build, not proof that a runner has completed or that an APK exists. Device verification remains pending.
