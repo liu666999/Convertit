@@ -39,7 +39,7 @@ internal fun SpeechPanel() {
     var probeRevision by remember { mutableStateOf(0) }
     var vulkanProfile by rememberSaveable { mutableStateOf(preferences.enum("vulkanProfile",VulkanProfile.AUTO)) }
     var vulkanWarning by remember { mutableStateOf(VulkanRecovery.previous(context)) }
-    var acceleration by rememberSaveable { mutableStateOf(preferences.enum("acceleration",SpeechCore.Acceleration.AUTO)) }
+    var acceleration by rememberSaveable { mutableStateOf(preferences.acceleration(engine)) }
     var strategy by rememberSaveable { mutableStateOf(preferences.enum("strategy",SpeechCore.QnnStrategy.MIXED)) }
     var precision by rememberSaveable { mutableStateOf(preferences.enum("precision",SpeechCore.HtpPrecision.AUTO)) }
     var performance by rememberSaveable { mutableStateOf(preferences.enum("performance",SpeechCore.HtpPerformance.DEFAULT)) }
@@ -211,14 +211,14 @@ internal fun SpeechPanel() {
         Text("识别引擎",style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             EngineTile("Whisper.cpp","多语言识别",engine == SpeechCore.Engine.WHISPER,!busy,Modifier.weight(1f)) {
-                engine = SpeechCore.Engine.WHISPER; acceleration = SpeechCore.Acceleration.AUTO
+                if (engine != SpeechCore.Engine.WHISPER) { engine = SpeechCore.Engine.WHISPER; acceleration = preferences.acceleration(engine) }
             }
             EngineTile("Sherpa-ONNX","SenseVoice",engine == SpeechCore.Engine.SHERPA,!busy,Modifier.weight(1f)) {
-                engine = SpeechCore.Engine.SHERPA; acceleration = SpeechCore.Acceleration.AUTO
+                if (engine != SpeechCore.Engine.SHERPA) { engine = SpeechCore.Engine.SHERPA; acceleration = preferences.acceleration(engine) }
             }
         }
         EngineTile("Whisper-ONNX","CPU / QNN · 实验性 GPU / NPU",engine == SpeechCore.Engine.WHISPER_ONNX,!busy,Modifier.fillMaxWidth()) {
-            engine = SpeechCore.Engine.WHISPER_ONNX; acceleration = SpeechCore.Acceleration.AUTO
+            if (engine != SpeechCore.Engine.WHISPER_ONNX) { engine = SpeechCore.Engine.WHISPER_ONNX; acceleration = preferences.acceleration(engine) }
         }
         if (!modelsReady) Text("正在读取当前引擎的模型…",style = MaterialTheme.typography.bodySmall)
         else if (models.isEmpty()) ParameterRow("离线模型",if(modelLoadError == null) "尚未安装 · 管理模型" else "模型目录读取失败",!busy) { modelActions = true }
@@ -242,10 +242,11 @@ internal fun SpeechPanel() {
                 VulkanProfile.AUTO -> "SM8850 自动采用兼容配置，其他设备使用上游默认参数。"
                 VulkanProfile.STANDARD -> "保留上游 Vulkan 参数，用于性能或兼容性对照测试。"
                 VulkanProfile.COMPATIBLE -> "禁用部分高级计算路径，缩小内存分配块；可能降低速度。"
+                VulkanProfile.FP32_DIAGNOSTIC -> "进一步禁用 Vulkan FP16 计算路径，排查 Device Lost；可能增加内存占用及耗时，不保证修复驱动问题。"
             }+" 切换配置会重新检测硬件，不会自动切换至 CPU。",style = MaterialTheme.typography.bodySmall)
         }
         if(vulkanWarning != null) {
-            Text("上次 Vulkan 任务未正常结束："+vulkanWarning, color = MaterialTheme.colorScheme.error)
+            Text("上次 Vulkan 任务失败或未正常结束："+vulkanWarning, color = MaterialTheme.colorScheme.error)
             Text("可先选择 CPU；如需继续测试 Vulkan，请手动允许重试。",style = MaterialTheme.typography.bodySmall)
             TextButton(enabled = !busy,onClick = { if(VulkanRecovery.finish(context)) vulkanWarning = null }) { Text("允许再次测试 Vulkan") }
         }
@@ -253,7 +254,7 @@ internal fun SpeechPanel() {
         if (hardwareDialog) AlertDialog(onDismissRequest = { hardwareDialog = false },title = { Text("硬件与推理加速") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 HardwareAccelerationPanel(engine,acceleration,capabilities,probing,probeStatus,!busy,
-                    refresh = { probeRevision++ },choose = { targetEngine,backend -> engine = targetEngine; acceleration = backend; hardwareDialog = false })
+                    refresh = { probeRevision++ },choose = { backend -> acceleration = backend; preferences.saveAcceleration(engine,backend); hardwareDialog = false })
             } },confirmButton = { TextButton(onClick = { hardwareDialog = false }) { Text("完成") } })
         if (acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU)) {
             ParameterChoice("推理策略",SpeechCore.QnnStrategy.entries,strategy,!busy,
@@ -503,7 +504,7 @@ private fun HardwareAccelerationPanel(
     engine: SpeechCore.Engine, selected: SpeechCore.Acceleration,
     capabilities: Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>,
     probing: Boolean, problem: String?, enabled: Boolean, refresh: () -> Unit,
-    choose: (SpeechCore.Engine,SpeechCore.Acceleration) -> Unit
+    choose: (SpeechCore.Acceleration) -> Unit
 ) {
     val chip = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE
     val manufacturer = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else Build.MANUFACTURER
@@ -524,25 +525,21 @@ private fun HardwareAccelerationPanel(
                 Triple(SpeechCore.Acceleration.CPU,"纯 CPU（兼容模式）","本地多线程推理")
             )
             choices.forEach { (backend,title,detail) ->
-                val target = when (backend) {
-                    SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU -> if (engine == SpeechCore.Engine.WHISPER) SpeechCore.Engine.WHISPER_ONNX else engine
-                    SpeechCore.Acceleration.VULKAN -> SpeechCore.Engine.WHISPER
-                    else -> engine
-                }
-                val available = backend in capabilities[target].orEmpty()
-                val active = engine == target && selected == backend && available
-                val switch = engine != target
+                val supported = backend == SpeechCore.Acceleration.AUTO || backend in SpeechBenchmark.supported(engine)
+                val available = supported && backend in capabilities[engine].orEmpty()
+                val active = selected == backend && supported
                 val subtitle = detail + "\n" + when {
+                    !supported && backend == SpeechCore.Acceleration.VULKAN -> "当前引擎尚未支持 Vulkan；请手动选择 Whisper.cpp"
+                    !supported -> "Whisper.cpp 尚未接入 QNN；请手动选择 ONNX 引擎"
                     probing -> "检测中"
                     !available -> "运行库或设备后端未通过检测"
-                    switch -> "已检测到 · 点击切换至${" " + engineLabel(target)}"
                     active -> "当前选择 · 实际推理仍需验证"
                     else -> "可选择"
                 }
-                EngineOption(title,subtitle,active,enabled && !probing && available) { choose(target,backend) }
+                EngineOption(title,subtitle,active,enabled && !probing && available) { choose(backend) }
             }
         }
-        Text("QNN 检测通过仅代表运行库可用。严格模式禁止 CPU 算子回退；混合模式允许 CPU 协同。",
+        Text("硬件选择只作用于当前引擎，不再自动切换引擎。QNN 检测通过仅代表运行库可用。严格模式禁止 CPU 算子回退；混合模式允许 CPU 协同。",
             style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = enabled && !probing,onClick = refresh) { Text("重新检测硬件后端") }
     }

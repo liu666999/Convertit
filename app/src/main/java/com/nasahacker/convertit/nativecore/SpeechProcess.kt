@@ -75,6 +75,7 @@ object SpeechProcess {
     }
 
     class WorkerLost(message: String) : IOException(message)
+    class VulkanFailed(message: String) : IOException(message)
     data class Probe(val capabilities: Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>,
                      val problem: String?, val timestamps: Boolean)
 
@@ -202,6 +203,7 @@ object SpeechProcess {
                         }
                         if (cancelAt != 0L) throw InterruptedIOException(timeoutReason ?: "语音操作已取消")
                         if (msg.data.getBoolean("profileMismatch")) throw ProfileChanged()
+                        if (command == RUN && msg.data.getBoolean("reset")) throw VulkanFailed(error)
                         throw IOException(error)
                     }
                     PROGRESS -> {

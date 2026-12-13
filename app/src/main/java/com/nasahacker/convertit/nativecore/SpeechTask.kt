@@ -110,6 +110,10 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 else if (request.acceleration in listOf(SpeechCore.Acceleration.QNN_HTP,SpeechCore.Acceleration.QNN_GPU))
                     diagnostics = listOf(diagnostics,"QNN 会话已选择；未启用 ORT 算子诊断，实际硬件执行尚未验证").filter { it.isNotBlank() }.joinToString(" · ")
                 transcript
+                } catch (e: SpeechProcess.VulkanFailed) {
+                    workerLost = true
+                    if (markerOwned) VulkanRecovery.stage(context,"Vulkan 执行失败："+e.message.orEmpty().take(400))
+                    throw e
                 } catch (e: SpeechProcess.WorkerLost) {
                     workerLost = true
                     throw e

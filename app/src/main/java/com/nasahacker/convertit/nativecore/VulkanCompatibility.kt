@@ -8,7 +8,7 @@ import java.util.Locale
 /** Process-wide ggml Vulkan settings must be established before native device enumeration.
  * Names verified against the pinned whisper.cpp revision a8d002c. */
 enum class VulkanProfile(val label: String) {
-    AUTO("自动适配"), STANDARD("标准模式"), COMPATIBLE("兼容模式")
+    AUTO("自动适配"), STANDARD("标准模式"), COMPATIBLE("兼容模式"), FP32_DIAGNOSTIC("FP32 排查模式")
 }
 
 internal object VulkanCompatibility {
@@ -31,7 +31,9 @@ internal object VulkanCompatibility {
             "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT" to "1",
             "GGML_VK_DISABLE_BFLOAT16" to "1",
             "GGML_VK_SUBALLOCATION_BLOCK_SIZE" to "268435456"
-        )
+        ).apply {
+            if (profile == VulkanProfile.FP32_DIAGNOSTIC) put("GGML_VK_DISABLE_F16","1")
+        }
     }
     private fun configure(profile: VulkanProfile) {
         val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else ""

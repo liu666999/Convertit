@@ -13,5 +13,7 @@ class VulkanCompatibilityTest {
         assertFalse(settings.containsKey("GGML_VK_DISABLE_F16"))
         assertTrue(VulkanCompatibility.settings("SM8850","qcom",VulkanProfile.STANDARD).isEmpty())
         assertEquals(settings,VulkanCompatibility.settings("SM8650","qcom",VulkanProfile.COMPATIBLE))
+        val fp32 = VulkanCompatibility.settings("SM8850","qcom",VulkanProfile.FP32_DIAGNOSTIC)
+        assertEquals(settings + ("GGML_VK_DISABLE_F16" to "1"),fp32)
     }
 }
