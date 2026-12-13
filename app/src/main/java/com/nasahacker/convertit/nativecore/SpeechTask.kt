@@ -56,7 +56,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 val profile = QnnArtifacts.profileDirectory(context,request)
                 val initStart = android.os.SystemClock.elapsedRealtime()
                 val vulkan = request.acceleration == SpeechCore.Acceleration.VULKAN
-                if(vulkan) VulkanRecovery.begin(context,request.modelId)
+                if(vulkan) VulkanRecovery.begin(context,request.modelId+" ["+request.options.vulkanProfile.name+"]")
                 var workerLost = false
                 try {
                 val transcript = SpeechProcess.transcribe(context, source, model.model, model.tokens, request.engine,

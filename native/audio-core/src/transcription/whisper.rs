@@ -44,7 +44,7 @@ extern "C" fn collect(p:*mut c_void,start:i64,end:i64,text:*const c_char)->i32{
 pub fn vulkan_device_count()->u32{unsafe{convertit_whisper_vulkan_devices()}.max(0) as u32}
 impl Context{
     pub fn open_vulkan(model:&str,device:u32)->Result<Self,Error>{
-        if device>=vulkan_device_count(){return Err(Error::InvalidArgument);}
+        if device>i32::MAX as u32{return Err(Error::InvalidArgument);}
         let path=CString::new(model).map_err(|_|Error::InvalidArgument)?;
         NonNull::new(unsafe{convertit_whisper_open_device(path.as_ptr(),device as i32)}).map(Self).ok_or_else(||detailed(Error::ModelLoad))
     }

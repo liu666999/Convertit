@@ -11,5 +11,7 @@ class VulkanCompatibilityTest {
         assertEquals("1",settings["GGML_VK_DISABLE_COOPMAT"])
         assertEquals("268435456",settings["GGML_VK_SUBALLOCATION_BLOCK_SIZE"])
         assertFalse(settings.containsKey("GGML_VK_DISABLE_F16"))
+        assertTrue(VulkanCompatibility.settings("SM8850","qcom",VulkanProfile.STANDARD).isEmpty())
+        assertEquals(settings,VulkanCompatibility.settings("SM8650","qcom",VulkanProfile.COMPATIBLE))
     }
 }

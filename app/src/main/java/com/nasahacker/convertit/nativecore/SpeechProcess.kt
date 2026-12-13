@@ -34,8 +34,22 @@ object SpeechProcess {
     data class Probe(val capabilities: Map<SpeechCore.Engine,List<SpeechCore.Acceleration>>,
                      val problem: String?, val timestamps: Boolean)
 
+    private class ProfileChanged : IOException("Vulkan 配置已切换，需重新连接推理进程")
+
     private fun call(context: Context, command: Int, request: Bundle = Bundle(),
-                     callback: SpeechCore.Callback? = null): Bundle = synchronized(serial) {
+                     callback: SpeechCore.Callback? = null,
+                     profile: VulkanProfile = VulkanProfile.AUTO): Bundle = synchronized(serial) {
+        if (command != RELEASE) request.putInt("vulkanProfile",profile.ordinal)
+        try { callOnce(context,command,request,callback) }
+        catch (_: ProfileChanged) {
+            // The service rejected the command before native work began.
+            // Retry only the handshake mismatch, never a failed inference.
+            callOnce(context,command,request,callback)
+        }
+    }
+
+    private fun callOnce(context: Context, command: Int, request: Bundle,
+                     callback: SpeechCore.Callback?): Bundle = synchronized(serial) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Speech IPC must run on an IO thread" }
         val app = context.applicationContext
         val events = LinkedBlockingQueue<Message>()
@@ -112,6 +126,7 @@ object SpeechProcess {
                             if (remote.isBinderAlive) throw WorkerLost("$error；推理进程重置未确认")
                         }
                         if (cancelAt != 0L) throw InterruptedIOException("语音操作已取消或超时")
+                        if (msg.data.getBoolean("profileMismatch")) throw ProfileChanged()
                         throw IOException(error)
                     }
                     PROGRESS -> callback?.onProgress(msg.data.getLong("ms"))
@@ -131,8 +146,8 @@ object SpeechProcess {
         }
     }
 
-    fun probe(context: Context): Probe {
-        val data = call(context,PROBE)
+    fun probe(context: Context, profile: VulkanProfile = VulkanProfile.AUTO): Probe {
+        val data = call(context,PROBE,profile=profile)
         val capabilities = SpeechCore.Engine.entries.associateWith { engine ->
             val flags = data.getInt("engine_"+engine.ordinal)
             SpeechCore.Acceleration.entries.filter { flags and (1 shl it.ordinal) != 0 }
@@ -162,7 +177,7 @@ object SpeechProcess {
                 putBoolean("quiet",options.skipQuietChunks); putBoolean("reuse",options.reuseSession)
                 putBoolean("timestamps",options.whisperTimestamps); putInt("script",options.chineseScript.ordinal)
             }
-            call(context,RUN,data,callback)
+            call(context,RUN,data,callback,options.vulkanProfile)
             return output.readText(Charsets.UTF_8)
         } finally { output.delete() }
     }

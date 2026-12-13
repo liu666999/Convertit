@@ -6,6 +6,7 @@ on:
       - '.github/workflows/whisper-vulkan-android.yml'
       - 'native/audio-core/src/transcription/whisper.rs'
       - 'native/audio-core/whisper_bridge.cpp'
+      - 'native/audio-core/patches/require_whisper_gpu.py'
       - 'native/audio-core/build.rs'
       - 'native/audio-core/Cargo.toml'
   workflow_dispatch:
@@ -29,6 +30,7 @@ jobs:
         run: |
           git clone https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
           git -C "$RUNNER_TEMP/whisper" checkout --detach a8d002cfd879315632a579e73f0148d06959de36
+          python3 native/audio-core/patches/require_whisper_gpu.py "$RUNNER_TEMP/whisper"
           git clone --depth 1 --branch v1.4.313 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
           test -f "$RUNNER_TEMP/vulkan-headers/include/vulkan/vulkan.hpp"
           cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_VULKAN=ON -DVulkan_INCLUDE_DIR="$RUNNER_TEMP/vulkan-headers/include" -DCMAKE_CXX_FLAGS="-I$RUNNER_TEMP/vulkan-headers/include" -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)"

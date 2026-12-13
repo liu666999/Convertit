@@ -9,6 +9,7 @@ import com.nasahacker.convertit.nativecore.QnnRuntime
 import com.nasahacker.convertit.nativecore.SpeechCore
 import com.nasahacker.convertit.nativecore.SpeechProcess
 import com.nasahacker.convertit.nativecore.VulkanCompatibility
+import com.nasahacker.convertit.nativecore.VulkanProfile
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,10 +28,6 @@ class SpeechInferenceService : Service() {
         true
     }
     private val messenger = Messenger(handler)
-    override fun onCreate() {
-        super.onCreate()
-        VulkanCompatibility.configure()
-    }
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     private fun respond(reply: Messenger, code: Int, payload: Bundle = Bundle()) {
@@ -62,6 +59,20 @@ class SpeechInferenceService : Service() {
         if (active != null) {
             respond(reply,SpeechProcess.ERROR,Bundle().apply { putString("error","推理进程正忙") })
             return
+        }
+        if (msg.what != SpeechProcess.RELEASE) {
+            val profile = VulkanProfile.entries.getOrNull(msg.data.getInt("vulkanProfile")) ?: VulkanProfile.AUTO
+            if (!VulkanCompatibility.ensure(profile)) {
+                poisoned = true
+                resetOwner = reply.binder
+                handler.postDelayed({ Process.killProcess(Process.myPid()) },5000)
+                respond(reply,SpeechProcess.ERROR,Bundle().apply {
+                    putString("error","Vulkan 配置变更，需要重新启动推理进程")
+                    putBoolean("reset",true)
+                    putBoolean("profileMismatch",true)
+                })
+                return
+            }
         }
         val running = Active(reply)
         try { reply.binder.linkToDeath(running.death,0) }

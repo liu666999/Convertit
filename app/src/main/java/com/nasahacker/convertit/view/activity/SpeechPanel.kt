@@ -37,6 +37,7 @@ internal fun SpeechPanel() {
     var probing by remember { mutableStateOf(true) }
     var timestampSupported by remember { mutableStateOf(false) }
     var probeRevision by remember { mutableStateOf(0) }
+    var vulkanProfile by rememberSaveable { mutableStateOf(preferences.enum("vulkanProfile",VulkanProfile.AUTO)) }
     var vulkanWarning by remember { mutableStateOf(VulkanRecovery.previous(context)) }
     var acceleration by rememberSaveable { mutableStateOf(preferences.enum("acceleration",SpeechCore.Acceleration.AUTO)) }
     var strategy by rememberSaveable { mutableStateOf(preferences.enum("strategy",SpeechCore.QnnStrategy.MIXED)) }
@@ -45,11 +46,11 @@ internal fun SpeechPanel() {
     var graphCache by rememberSaveable { mutableStateOf(preferences.flag("graphCache")) }
     var profiling by rememberSaveable { mutableStateOf(preferences.flag("profiling")) }
     val backends = capabilities[engine].orEmpty()
-    LaunchedEffect(probeRevision) {
+    LaunchedEffect(probeRevision,vulkanProfile) {
         probing = true
         try {
             val snapshot = withContext(Dispatchers.IO) {
-                SpeechProcess.probe(context)
+                SpeechProcess.probe(context,vulkanProfile)
             }
             capabilities = snapshot.capabilities
             probeStatus = snapshot.problem
@@ -77,9 +78,9 @@ internal fun SpeechPanel() {
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
-    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,probing) {
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,vulkanProfile,probing) {
         if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -184,6 +185,19 @@ internal fun SpeechPanel() {
             ModelDownloadPanel(engine,modelId,!busy) { revision++ }
             TextButton(onClick = { modelActions = false }) { Text("收起") }
         }
+        if (acceleration == SpeechCore.Acceleration.VULKAN) {
+            ParameterChoice("Vulkan 兼容配置",VulkanProfile.entries,vulkanProfile,!busy && !probing,
+                display = { it.label }) {
+                vulkanProfile = it
+                preferences.saveVulkanProfile(it)
+                probing = true
+            }
+            Text(when(vulkanProfile) {
+                VulkanProfile.AUTO -> "SM8850 自动采用兼容配置，其他设备使用上游默认参数。"
+                VulkanProfile.STANDARD -> "保留上游 Vulkan 参数，用于性能或兼容性对照测试。"
+                VulkanProfile.COMPATIBLE -> "禁用部分高级计算路径，缩小内存分配块；可能降低速度。"
+            }+" 切换配置会重新检测硬件，不会自动切换至 CPU。",style = MaterialTheme.typography.bodySmall)
+        }
         if(vulkanWarning != null) {
             Text("上次 Vulkan 任务未正常结束："+vulkanWarning, color = MaterialTheme.colorScheme.error)
             Text("可先选择 CPU；如需继续测试 Vulkan，请手动允许重试。",style = MaterialTheme.typography.bodySmall)
@@ -257,7 +271,7 @@ internal fun SpeechPanel() {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile)))
                 val selectedFormat = format
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->
