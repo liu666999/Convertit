@@ -212,3 +212,7 @@ Resume unified ARM64 push builds on feature/qnn-2.52-upgrade after the planned s
 
 ## Build retry 1 (2026-12-13)
 Run 49067849323 passed Whisper Vulkan compilation, QNN AAR extraction and ELF checks, then failed in the SenseVoice source transform (one-space continuation indentation mismatch). Match exactly one pinned session initialization with whitespace-tolerant continuation indentation. Checked the remaining source anchors against the pinned Sherpa revision: the two Whisper constructor anchors occur twice by design, in the ordinary recognition and language-identification constructors respectively; the existing first-match transform targets ordinary recognition. No provider, model or runtime change. Push requests the unified build retry. APK and device verification pending.
+
+
+## Build retry 2 (2026-12-13)
+Run 49068247007 passed the source transforms and reached Sherpa C++ compilation at approximately 43%. Five errors in generated convertit-qnn-artifacts.h share one cause: SHERPA_ONNX_TO_ORT_PATH was undeclared because the generated helper was included before the upstream text-utils.h. Include text-utils.h explicitly in the helper, verified against the pinned Sherpa revision. No runtime, model, or inference-policy change. Push requests the next unified build; further compiler and device checks remain pending.

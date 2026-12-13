@@ -75,6 +75,7 @@ helper = r'''
 #include "sherpa-onnx/csrc/macros.h"
 #include "sherpa-onnx/csrc/onnx-utils.h"
 #include "sherpa-onnx/csrc/offline-model-config.h"
+#include "sherpa-onnx/csrc/text-utils.h"
 namespace sherpa_onnx {
 inline bool ConvertitIsQnn(const std::string &p) {
   return p == "qnn-htp" || p == "qnn-gpu" ||
