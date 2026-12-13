@@ -135,10 +135,25 @@ jobs:
         with:
           path: ${{ runner.temp }}/sherpa-qnn-prefix
           key: sherpa-qnn-arm64-ndk29-5ce3d6d-ort1.29.0-qnn2.52.0-${{ hashFiles('native/asr/build-qnn-android.sh', 'native/asr/prepare-qnn-sherpa.py', 'native/asr/prepare-qnn-runtime.py', 'native/asr/check-qnn-runtime.py', 'native/asr/elf_checks.py') }}
-      - name: Fetch official QNN AARs and build patched Sherpa
+      - name: Restore verified QNN AAR downloads
+        if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
+        id: qnn-download-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/qnn-aars
+          key: qnn-aar-ort1.29.0-qnn2.52.0-sha256-v1
+      - name: Download and verify pinned QNN AARs
+        if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
+        run: python3 native/asr/prepare-qnn-runtime.py "$RUNNER_TEMP/qnn-runtime" "$RUNNER_TEMP/qnn-aars"
+      - name: Save verified QNN downloads before compiling
+        if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true' && steps.qnn-download-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/qnn-aars
+          key: ${{ steps.qnn-download-cache.outputs.cache-primary-key }}
+      - name: Build patched Sherpa against verified runtime
         if: env.ENABLE_QNN == 'true' && steps.qnn-cache.outputs.cache-hit != 'true'
         run: |
-          python3 native/asr/prepare-qnn-runtime.py "$RUNNER_TEMP/qnn-runtime"
           git clone https://github.com/k2-fsa/sherpa-onnx.git "$RUNNER_TEMP/sherpa-qnn"
           git -C "$RUNNER_TEMP/sherpa-qnn" checkout --detach 5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f
           JOBS=4 bash native/asr/build-qnn-android.sh "$RUNNER_TEMP/sherpa-qnn" "$RUNNER_TEMP/qnn-runtime/include" "$RUNNER_TEMP/qnn-runtime/lib" "$ANDROID_NDK_HOME" "$RUNNER_TEMP/sherpa-qnn-prefix"

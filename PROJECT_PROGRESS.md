@@ -216,3 +216,7 @@ Run 49067849323 passed Whisper Vulkan compilation, QNN AAR extraction and ELF ch
 
 ## Build retry 2 (2026-12-13)
 Run 49068247007 passed the source transforms and reached Sherpa C++ compilation at approximately 43%. Five errors in generated convertit-qnn-artifacts.h share one cause: SHERPA_ONNX_TO_ORT_PATH was undeclared because the generated helper was included before the upstream text-utils.h. Include text-utils.h explicitly in the helper, verified against the pinned Sherpa revision. No runtime, model, or inference-policy change. Push requests the next unified build; further compiler and device checks remain pending.
+
+
+## Build retry 3 (2026-12-13)
+Run 49068537041 failed before Sherpa compilation: Maven Central returned HTTP 429 for the ORT QNN AAR after six attempts. Prior two downloads produced identical SHA-256 values after upstream SHA-1 verification. Pin those exact AAR digests, verify downloads and cached bytes, use bounded retry and the alternative Maven Central hostname, and save the verified AAR cache separately before compiling Sherpa so source changes no longer force downloads. No runtime downgrade, unverified mirror, or model change. Further compile checks pending.
