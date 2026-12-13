@@ -26,6 +26,8 @@ object SpeechProcess {
     internal const val PROGRESS = 12
     internal const val BACKEND = 13
     internal const val REUSED = 14
+    internal const val STAGE = 15
+    internal const val HEARTBEAT = 16
     private const val CONNECTED = 20
     private const val LOST = 21
     private val serial = Any()
@@ -96,12 +98,24 @@ object SpeechProcess {
             var cancelAt = 0L
             var terminateSent = false
             val start = SystemClock.elapsedRealtime()
+            val stallLimit = request.getInt("stallMinutes").toLong() * 60000L
+            val watchdog = SpeechWatchdog(start, stallLimit)
+            var timeoutReason: String? = null
+            var lastStage = "连接推理进程"
             while (true) {
                 val now = SystemClock.elapsedRealtime()
-                if (cancelAt == 0L && (callback?.keepGoing() == false ||
-                        (command != RUN && now - start > 30000))) {
-                    cancelAt = now
-                    send(CANCEL)
+                if (cancelAt == 0L) {
+                    timeoutReason = when {
+                        callback?.keepGoing() == false -> null
+                        command != RUN && now - start > 30000 -> "推理服务操作超时"
+                        command == RUN && watchdog.expired(now) -> "识别长时间无阶段或音频进度：$lastStage"
+                        else -> null
+                    }
+                    if (callback?.keepGoing() == false || timeoutReason != null) {
+                        cancelAt = now
+                        callback?.onStage(timeoutReason ?: "正在取消识别")
+                        send(CANCEL)
+                    }
                 }
                 if (cancelAt != 0L && !terminateSent && now - cancelAt > 10000) {
                     terminateSent = true
@@ -109,9 +123,10 @@ object SpeechProcess {
                 }
                 val msg = next() ?: continue
                 when (msg.what) {
-                    LOST -> throw WorkerLost("独立语音推理进程异常退出或已终止，请检查日志后重试")
+                    LOST -> throw WorkerLost(timeoutReason?.let { "$it；独立进程已终止" }
+                        ?: "独立语音推理进程异常退出或已终止，请检查日志后重试")
                     DONE -> {
-                        if (cancelAt != 0L) throw InterruptedIOException("语音操作已取消或超时")
+                        if (cancelAt != 0L) throw InterruptedIOException(timeoutReason ?: "语音操作已取消")
                         return@synchronized msg.data
                     }
                     ERROR -> {
@@ -125,12 +140,23 @@ object SpeechProcess {
                             }
                             if (remote.isBinderAlive) throw WorkerLost("$error；推理进程重置未确认")
                         }
-                        if (cancelAt != 0L) throw InterruptedIOException("语音操作已取消或超时")
+                        if (cancelAt != 0L) throw InterruptedIOException(timeoutReason ?: "语音操作已取消")
                         if (msg.data.getBoolean("profileMismatch")) throw ProfileChanged()
                         throw IOException(error)
                     }
-                    PROGRESS -> callback?.onProgress(msg.data.getLong("ms"))
-                    BACKEND -> callback?.onBackend(msg.data.getInt("backend"))
+                    PROGRESS -> {
+                        val ms = msg.data.getLong("ms")
+                        watchdog.progress(ms, now)
+                        callback?.onProgress(ms)
+                    }
+                    STAGE -> {
+                        val stage = msg.data.getString("stage").orEmpty()
+                        if (stage != lastStage) { lastStage = stage; watchdog.stage(now) }
+                        if (cancelAt == 0L) callback?.onStage(stage)
+                    }
+                    HEARTBEAT -> if (cancelAt == 0L) callback?.onHeartbeat(lastStage,
+                        watchdog.idle(now),msg.data.getString("memory").orEmpty())
+                    BACKEND -> { watchdog.stage(now); callback?.onBackend(msg.data.getInt("backend")) }
                     REUSED -> callback?.onSessionReused(msg.data.getBoolean("reused"))
                 }
             }
@@ -176,6 +202,7 @@ object SpeechProcess {
                 putBoolean("profiling",qnn.profiling); putInt("chunk",options.chunkSeconds)
                 putBoolean("quiet",options.skipQuietChunks); putBoolean("reuse",options.reuseSession)
                 putBoolean("timestamps",options.whisperTimestamps); putInt("script",options.chineseScript.ordinal)
+                putInt("stallMinutes",options.stallMinutes)
             }
             call(context,RUN,data,callback,options.vulkanProfile)
             return output.readText(Charsets.UTF_8)

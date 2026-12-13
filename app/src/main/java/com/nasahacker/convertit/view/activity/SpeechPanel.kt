@@ -70,6 +70,7 @@ internal fun SpeechPanel() {
     var chineseScript by rememberSaveable { mutableStateOf(preferences.enum("chineseScript",ChineseText.defaultScript()).takeIf { it in scriptChoices } ?: ChineseText.defaultScript()) }
     LaunchedEffect(engine) { if(language !in languages) language = SpeechCore.Language.AUTO }
     var chunkSeconds by rememberSaveable { mutableStateOf(preferences.number("chunk",30).coerceIn(5,30)) }
+    var stallMinutes by rememberSaveable { mutableStateOf(preferences.number("stallMinutes",0).takeIf { it in listOf(0,2,5,10,20) } ?: 0) }
     var skipQuiet by rememberSaveable { mutableStateOf(preferences.flag("quiet")) }
     var reuseSession by rememberSaveable { mutableStateOf(preferences.flag("reuse")) }
     var whisperTimestamps by rememberSaveable { mutableStateOf(preferences.flag("whisperTimestamps")) }
@@ -78,9 +79,9 @@ internal fun SpeechPanel() {
     var modelId by rememberSaveable { mutableStateOf("") }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
-    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,vulkanProfile,probing) {
+    LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,vulkanProfile,stallMinutes,probing) {
         if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -243,6 +244,9 @@ internal fun SpeechPanel() {
         if (advancedRecognition) AlertDialog(onDismissRequest = { advancedRecognition = false },title = { Text("识别高级设置") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ParameterChoice("识别窗口",listOf(5,10,15,20,25,30),chunkSeconds,!busy,display = { "$it 秒" }) { chunkSeconds = it }
+                ParameterChoice("无进度保护（实验）",listOf(0,2,5,10,20),stallMinutes,!busy,
+                    display = { if (it == 0) "关闭 · 默认" else "$it 分钟" }) { stallMinutes = it }
+                Text("超过设定时间没有新阶段或已完成音频进度时取消识别，10秒后仍未结束则终止独立进程。慢模型也可能触发；默认关闭。",style = MaterialTheme.typography.bodySmall)
                 Text("较短窗口可降低单次输入量及取消等待，但可能影响准确率。SenseVoice 优先使用原生 token 时间戳；缺少有效时间戳时使用窗口范围。Whisper-ONNX 默认使用窗口时间，30秒设置实际限制为29秒以避免上游截断。",style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("跳过近乎无声的窗口",Modifier.weight(1f)); Switch(skipQuiet,{skipQuiet = it},enabled = !busy)
@@ -257,7 +261,7 @@ internal fun SpeechPanel() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("复用模型会话",Modifier.weight(1f)); Switch(reuseSession,{reuseSession = it},enabled = !busy)
                 }
-                Text("连续识别相同模型时复用一个会话，空闲30秒自动释放。默认关闭。",style = MaterialTheme.typography.bodySmall)
+                Text("进程存活时可复用相同模型会话，空闲30秒自动释放；Vulkan 暂不复用。默认关闭。",style = MaterialTheme.typography.bodySmall)
                 TextButton(enabled = !busy,onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { SpeechProcess.releaseSession(context) } }.onSuccess { status = "已释放模型会话" }.onFailure { status = it.message ?: "释放失败" } } }) { Text("立即释放模型内存") }
             } },confirmButton = { TextButton(onClick = { advancedRecognition = false }) { Text("完成") } })
         ParameterRow("推理线程",threads,!busy) { threadDialog = true }
@@ -271,7 +275,7 @@ internal fun SpeechPanel() {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
-                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile)))
+                val job = SpeechTask(context, SpeechRequest(uri, modelId, engine, language, threads.toInt(), format, acceleration, SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling), SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes)))
                 val selectedFormat = format
                 val taskTitle = if(selectedSources.size == 1) selectedName.ifBlank { modelId } else "${index+1}/${selectedSources.size} · " + (uri.lastPathSegment?.substringAfterLast('/') ?: modelId)
                 TaskCenter.submit("识别", taskTitle, job::cancel) { report ->

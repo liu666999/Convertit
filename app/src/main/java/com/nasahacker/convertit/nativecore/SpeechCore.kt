@@ -32,8 +32,8 @@ object SpeechCore {
     fun languages(engine: Engine): List<Language> = if (engine == Engine.SHERPA) Language.entries.take(6)
         else Language.entries.filter { it != Language.CANTONESE }
     enum class ChineseScript(val label: String) { SIMPLIFIED("简体中文"), TRADITIONAL("繁体中文"), ORIGINAL("保留模型原文") }
-    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false, val chineseScript: ChineseScript = ChineseText.defaultScript(), val vulkanProfile: VulkanProfile = VulkanProfile.AUTO) {
-        init { require(chunkSeconds in 5..30) }
+    data class RecognitionOptions(val chunkSeconds: Int = 30, val skipQuietChunks: Boolean = false, val reuseSession: Boolean = false, val whisperTimestamps: Boolean = false, val chineseScript: ChineseScript = ChineseText.defaultScript(), val vulkanProfile: VulkanProfile = VulkanProfile.AUTO, val stallMinutes: Int = 0) {
+        init { require(chunkSeconds in 5..30); require(stallMinutes in listOf(0,2,5,10,20)) }
     }
     enum class Format { TXT, SRT, VTT }
     enum class QnnStrategy { MIXED, STRICT }
@@ -81,6 +81,8 @@ object SpeechCore {
         fun onProgress(processedMs: Long)
         fun onBackend(backend: Int) {}
         fun onSessionReused(reused: Boolean) {}
+        fun onStage(stage: String) {}
+        fun onHeartbeat(stage: String, idleMs: Long, memory: String) {}
     }
     @JvmStatic private external fun transcribeNative(
         input: String, model: String, tokens: String, engine: Int,

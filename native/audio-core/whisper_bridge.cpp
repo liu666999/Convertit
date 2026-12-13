@@ -30,6 +30,27 @@ void stage(const char *) {}
 }
 #ifdef CONVERTIT_VULKAN
 #include "ggml-vulkan.h"
+#include <chrono>
+extern "C" bool convertit_ggml_vk_memory_budget(int device, size_t * usage, size_t * budget);
+namespace {
+thread_local int active_vk_device = -1;
+thread_local std::chrono::steady_clock::time_point last_budget_log{};
+void log_budget(const char * phase, bool force) {
+    if (active_vk_device < 0) return;
+    auto now = std::chrono::steady_clock::now();
+    if (!force && now-last_budget_log < std::chrono::seconds(30)) return;
+    last_budget_log = now;
+    size_t usage=0,budget=0;
+    char message[256];
+    if (convertit_ggml_vk_memory_budget(active_vk_device,&usage,&budget)) {
+        std::snprintf(message,sizeof(message),"Vulkan memory budget [%s]: first local heap usage=%llu budget=%llu bytes (driver estimates)",phase,
+            static_cast<unsigned long long>(usage),static_cast<unsigned long long>(budget));
+    } else {
+        std::snprintf(message,sizeof(message),"Vulkan memory budget [%s]: unavailable",phase);
+    }
+    stage(message);
+}
+}
 #endif
 extern "C" {
 typedef int (*segment_sink)(void *, int64_t, int64_t, const char *);
@@ -52,6 +73,9 @@ int convertit_whisper_vulkan_devices() {
 }
 void *convertit_whisper_open_device(const char *model,int device) {
     set_error("");
+#ifdef CONVERTIT_VULKAN
+    active_vk_device = -1;
+#endif
     try {
 #ifdef __ANDROID__
         whisper_log_set(whisper_android_log,nullptr);
@@ -70,6 +94,8 @@ void *convertit_whisper_open_device(const char *model,int device) {
             char diagnostic[512];
             std::snprintf(diagnostic,sizeof(diagnostic),"Vulkan device %d: %s; reported local heap capacity=%llu bytes (not live free memory)",device,description,static_cast<unsigned long long>(heap_size));
             stage(diagnostic);
+            active_vk_device = device;
+            log_budget("before model load",true);
         }
 #endif
         auto params=whisper_context_default_params();
@@ -80,6 +106,10 @@ void *convertit_whisper_open_device(const char *model,int device) {
         auto *ctx=whisper_init_from_file_with_params(model,params);
         if(!ctx)set_error("Whisper model/state initialization returned null");
         stage(ctx?"Whisper model initialization completed":"Whisper model initialization failed");
+#ifdef CONVERTIT_VULKAN
+        if(ctx)log_budget("after model load",true);
+        else active_vk_device=-1;
+#endif
         return ctx;
     } catch(const std::exception &e){set_error(e.what());return nullptr;}
       catch(...){set_error("Unknown Whisper initialization exception");return nullptr;}
@@ -114,6 +144,9 @@ int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *langu
     int ret=whisper_full(w,params,pcm,count);
     stage("Whisper inference returned");
     if(ret!=0){set_error("whisper_full returned an error; see native log");return ret;}
+#ifdef CONVERTIT_VULKAN
+    log_budget("after inference window",false);
+#endif
     if(should_abort(&state))return -2;
     for(int i=0;i<whisper_full_n_segments(w);++i){
         if(should_abort(&state))return -2;

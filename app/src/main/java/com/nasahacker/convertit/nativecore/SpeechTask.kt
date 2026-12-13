@@ -31,7 +31,9 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
         var reused = false
         var initMs = 0L
         var diagnostics = ""
-        fun emit(phase: Phase, ms: Long = processed) { processed = maxOf(processed,ms); runCatching { report(Progress(phase, processed, backend, android.os.SystemClock.elapsedRealtime() - start,reused,initMs,diagnostics)) } }
+        var stage = ""
+        var runtime = ""
+        fun emit(phase: Phase, ms: Long = processed) { processed = maxOf(processed,ms); runCatching { report(Progress(phase, processed, backend, android.os.SystemClock.elapsedRealtime() - start,reused,initMs,listOf(stage,runtime,diagnostics).filter { it.isNotBlank() }.joinToString(" · "))) } }
         try {
             checkActive()
             val lease = SpeechModels.acquire(context, request.modelId, request.engine)
@@ -65,7 +67,17 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                         override fun onSessionReused(value: Boolean) { reused = value }
                         override fun onBackend(id: Int) { if(vulkan) VulkanRecovery.stage(context,"模型已加载，进入识别"); backend = SpeechCore.Acceleration.values().getOrNull(id); initMs = android.os.SystemClock.elapsedRealtime() - initStart; emit(Phase.RECOGNIZING) }
                         override fun onProgress(processedMs: Long) { emit(Phase.RECOGNIZING, processedMs) }
+                        override fun onStage(value: String) {
+                            stage = value
+                            if(vulkan) VulkanRecovery.stage(context,value)
+                            emit(Phase.RECOGNIZING)
+                        }
+                        override fun onHeartbeat(value: String, idleMs: Long, memory: String) {
+                            runtime = listOf("本阶段/进度已等待 "+idleMs/1000+"s",memory).filter { it.isNotBlank() }.joinToString(" · ")
+                            emit(Phase.RECOGNIZING)
+                        }
                     })
+                stage = ""; runtime = ""
                 diagnostics = if (profile != null) QnnArtifacts.summarize(profile) else ""
                 transcript
                 } catch (e: SpeechProcess.WorkerLost) {

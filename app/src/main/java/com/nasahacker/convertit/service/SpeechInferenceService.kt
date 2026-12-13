@@ -12,13 +12,18 @@ import com.nasahacker.convertit.nativecore.VulkanCompatibility
 import com.nasahacker.convertit.nativecore.VulkanProfile
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Same UID, private process. No TaskCenter, URI imports or cache initialization here. */
 class SpeechInferenceService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val monitor = Executors.newSingleThreadScheduledExecutor()
     private class Active(val reply: Messenger, val cancelled: AtomicBoolean = AtomicBoolean()) {
         val death = IBinder.DeathRecipient { Process.killProcess(Process.myPid()) }
+        @Volatile var finished = false
+        var heartbeat: ScheduledFuture<*>? = null
     }
     private var active: Active? = null
     private var resetOwner: IBinder? = null
@@ -48,7 +53,10 @@ class SpeechInferenceService : Service() {
         if (msg.what == SpeechProcess.CANCEL || msg.what == SpeechProcess.TERMINATE) {
             val running = active ?: return
             if (running.reply.binder != reply.binder) return
-            running.cancelled.set(true)
+            if (running.cancelled.compareAndSet(false,true)) {
+                // Independent of native worker and main handler after cancellation is accepted.
+                monitor.schedule({ if (!running.finished) Process.killProcess(Process.myPid()) },10,TimeUnit.SECONDS)
+            }
             if (msg.what == SpeechProcess.TERMINATE) {
                 Log.w("ConvertItSpeech","Terminating unresponsive inference process on client request")
                 Process.killProcess(Process.myPid())
@@ -80,6 +88,17 @@ class SpeechInferenceService : Service() {
         active = running
         val request = Bundle(msg.data)
         val command = msg.what
+        if (command == SpeechProcess.RUN) {
+            running.heartbeat = monitor.scheduleWithFixedDelay({
+                if (!running.finished) {
+                    // PSS includes shared allocations proportionally; this is not GPU VRAM.
+                    val memory = runCatching {
+                        "推理进程 PSS " + (Debug.getPss()/1024) + " MiB"
+                    }.getOrDefault("")
+                    if (!running.finished) respond(reply,SpeechProcess.HEARTBEAT,Bundle().apply { putString("memory",memory) })
+                }
+            },2,2,TimeUnit.SECONDS)
+        }
         worker.execute {
             var code = SpeechProcess.DONE
             val result = try {
@@ -97,6 +116,8 @@ class SpeechInferenceService : Service() {
                 code = SpeechProcess.ERROR
                 Bundle().apply { putString("error",(e.message ?: "原生运行库加载失败").take(8192)) }
             }
+            running.finished = true
+            running.heartbeat?.cancel(false)
             val reset = code == SpeechProcess.ERROR && command == SpeechProcess.RUN &&
                 request.getInt("acceleration") == SpeechCore.Acceleration.VULKAN.ordinal
             if (reset) result.putBoolean("reset",true)
@@ -133,6 +154,8 @@ class SpeechInferenceService : Service() {
     private fun runInference(data: Bundle, running: Active): Bundle {
         fun path(key: String): File = File(requireNotNull(data.getString(key)))
         fun optional(key: String): File? = data.getString(key)?.let { File(it) }
+        fun stage(value: String) = respond(running.reply,SpeechProcess.STAGE,Bundle().apply { putString("stage",value) })
+        stage("检查运行库与模型")
         val engine = SpeechCore.Engine.entries[data.getInt("engine")]
         val acceleration = SpeechCore.Acceleration.entries[data.getInt("acceleration")]
         if (acceleration == SpeechCore.Acceleration.QNN_HTP) {
@@ -148,6 +171,7 @@ class SpeechInferenceService : Service() {
         val options = SpeechCore.RecognitionOptions(data.getInt("chunk"),data.getBoolean("quiet"),
             data.getBoolean("reuse"),data.getBoolean("timestamps"),SpeechCore.ChineseScript.entries[data.getInt("script")])
         var lastProgress = 0L
+        stage("加载模型与初始化后端")
         val text = SpeechCore.transcribe(path("input"),path("model"),optional("tokens"),engine,
             SpeechCore.Language.entries[data.getInt("language")],data.getInt("threads"),
             SpeechCore.Format.entries[data.getInt("format")],acceleration,qnn,options,optional("cache"),optional("profile"),
@@ -159,12 +183,15 @@ class SpeechInferenceService : Service() {
                     lastProgress = now
                     respond(running.reply,SpeechProcess.PROGRESS,Bundle().apply { putLong("ms",processedMs) })
                 }
-                override fun onBackend(backend: Int) = respond(running.reply,SpeechProcess.BACKEND,
-                    Bundle().apply { putInt("backend",backend) })
+                override fun onBackend(backend: Int) {
+                    respond(running.reply,SpeechProcess.BACKEND,Bundle().apply { putInt("backend",backend) })
+                    stage("音频解码与分段推理")
+                }
                 override fun onSessionReused(reused: Boolean) = respond(running.reply,SpeechProcess.REUSED,
                     Bundle().apply { putBoolean("reused",reused) })
             })
         check(!running.cancelled.get()) { "识别已取消" }
+        stage("写入识别结果")
         path("output").writeText(text,Charsets.UTF_8)
         return Bundle()
     }
@@ -174,6 +201,7 @@ class SpeechInferenceService : Service() {
         // If Android destroys this service during work, terminate rather than
         // let native code continue accessing files after the client unbinds.
         if (active != null) Process.killProcess(Process.myPid())
+        monitor.shutdownNow()
         worker.shutdown()
         super.onDestroy()
     }
