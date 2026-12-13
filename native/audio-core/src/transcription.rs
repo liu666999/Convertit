@@ -135,13 +135,21 @@ pub trait Recognizer {
     fn kind(&self)->EngineKind;
     fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,language:Language,
         threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>;
+    fn recognize_chunk_with_progress(&mut self,pcm:&[f32],offset_ms:u64,language:Language,
+        threads:u32,keep_going:&mut dyn FnMut()->bool,_progress:&mut dyn FnMut(u32))->Result<Vec<Segment>,RecognitionError>{
+        self.recognize_chunk(pcm,offset_ms,language,threads,keep_going)
+    }
 }
 #[cfg(feature="whisper")]
 impl Recognizer for whisper::Context {
     fn kind(&self)->EngineKind{EngineKind::Whisper}
     fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,language:Language,
         threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
-        self.recognize(pcm,offset_ms,language.code(),threads,keep_going).map_err(|e|match e{
+        self.recognize_chunk_with_progress(pcm,offset_ms,language,threads,keep_going,&mut |_|{})
+    }
+    fn recognize_chunk_with_progress(&mut self,pcm:&[f32],offset_ms:u64,language:Language,
+        threads:u32,keep_going:&mut dyn FnMut()->bool,progress:&mut dyn FnMut(u32))->Result<Vec<Segment>,RecognitionError>{
+        self.recognize_with_progress(pcm,offset_ms,language.code(),threads,keep_going,progress).map_err(|e|match e{
             whisper::Error::Cancelled=>RecognitionError::Cancelled,
             whisper::Error::InvalidArgument=>RecognitionError::InvalidArgument,
             other=>RecognitionError::Backend(format!("{other:?}")),
@@ -277,7 +285,8 @@ fn recognize_file_with_stats(input:&str,recognizer:&mut dyn Recognizer,language:
         if skip_quiet && pcm.iter().all(|x|x.abs()<=0.001){
             stats.quiet+=1;progress(end.saturating_sub(range_start_ms));return Ok(());
         }
-        let items=recognizer.recognize_chunk(pcm,start,language,threads,&mut ||(active.borrow_mut())())?;
+        let items=recognizer.recognize_chunk_with_progress(pcm,start,language,threads,&mut ||(active.borrow_mut())(),
+            &mut |percent|progress(start.saturating_sub(range_start_ms)+(end-start)*u64::from(percent.min(100))/100))?;
         let before=segments.len();
         if append_window(&mut segments,items,start,end){stats.timing_fallback+=1;}
         if segments.len()>before {

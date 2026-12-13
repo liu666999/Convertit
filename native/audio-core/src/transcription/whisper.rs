@@ -12,7 +12,7 @@ extern "C" {
     fn convertit_ggml_dispatch_stats(cpu:*mut u64,gpu:*mut u64,other:*mut u64,cpu_ns:*mut u64,gpu_ns:*mut u64,other_ns:*mut u64);
     fn convertit_whisper_run(ctx:*mut c_void,pcm:*const f32,count:i32,language:*const c_char,threads:i32,
         sink:extern "C" fn(*mut c_void,i64,i64,*const c_char)->i32,
-        cancel:extern "C" fn(*mut c_void)->i32,opaque:*mut c_void)->i32;
+        cancel:extern "C" fn(*mut c_void)->i32,progress:extern "C" fn(*mut c_void,i32),opaque:*mut c_void)->i32;
 }
 #[derive(Debug,PartialEq,Eq)]
 pub enum Error { InvalidArgument, ModelLoad, Native(i32), Detail(String), Cancelled, InvalidSegment }
@@ -24,11 +24,17 @@ fn detailed(fallback:Error)->Error {
 }
 pub struct Context(NonNull<c_void>);
 impl Drop for Context{fn drop(&mut self){unsafe{convertit_whisper_close(self.0.as_ptr())}}}
-struct State<'a>{segments:Vec<Segment>,cancel:&'a mut dyn FnMut()->bool,error:Option<Error>,offset:u64}
+struct State<'a>{segments:Vec<Segment>,cancel:&'a mut dyn FnMut()->bool,progress:&'a mut dyn FnMut(u32),error:Option<Error>,offset:u64}
 extern "C" fn cancelled(p:*mut c_void)->i32{
     let s=unsafe{&mut *p.cast::<State<'_>>()};
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||(s.cancel)())){
         Ok(true)=>0,_=>{s.error=Some(Error::Cancelled);1}
+    }
+}
+extern "C" fn report_progress(p:*mut c_void,percent:i32){
+    let s=unsafe{&mut *p.cast::<State<'_>>()};
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(||(s.progress)(percent.clamp(0,100) as u32))).is_err(){
+        s.error=Some(Error::Cancelled);
     }
 }
 extern "C" fn collect(p:*mut c_void,start:i64,end:i64,text:*const c_char)->i32{
@@ -60,13 +66,16 @@ impl Context{
         let path=CString::new(model).map_err(|_|Error::InvalidArgument)?;
         NonNull::new(unsafe{convertit_whisper_open(path.as_ptr())}).map(Self).ok_or_else(||detailed(Error::ModelLoad))
     }
-    pub fn recognize(&mut self,pcm:&[f32],offset_ms:u64,language:&str,threads:u32,mut keep_going:impl FnMut()->bool)->Result<Vec<Segment>,Error>{
+    pub fn recognize(&mut self,pcm:&[f32],offset_ms:u64,language:&str,threads:u32,keep_going:impl FnMut()->bool)->Result<Vec<Segment>,Error>{
+        self.recognize_with_progress(pcm,offset_ms,language,threads,keep_going,|_|{})
+    }
+    pub fn recognize_with_progress(&mut self,pcm:&[f32],offset_ms:u64,language:&str,threads:u32,mut keep_going:impl FnMut()->bool,mut progress:impl FnMut(u32))->Result<Vec<Segment>,Error>{
         if pcm.is_empty()||pcm.len()>super::MAX_FULL_WHISPER_SAMPLES||!(1..=64).contains(&threads)||!matches!(language,"auto"|"zh"|"en"|"ja"|"ko"|"fr"|"de"|"es"|"ru"|"it"|"pt"|"th"|"vi"|"id"|"ar"|"hi"|"tr")||pcm.iter().any(|x|!x.is_finite()||x.abs()>1.0){return Err(Error::InvalidArgument);}
         let lang=CString::new(language).map_err(|_|Error::InvalidArgument)?;
-        let mut state=State{segments:Vec::new(),cancel:&mut keep_going,error:None,offset:offset_ms};
+        let mut state=State{segments:Vec::new(),cancel:&mut keep_going,progress:&mut progress,error:None,offset:offset_ms};
         let ptr=(&mut state as *mut State<'_>).cast();
         if cancelled(ptr)!=0{return Err(Error::Cancelled);}
-        let ret=unsafe{convertit_whisper_run(self.0.as_ptr(),pcm.as_ptr(),pcm.len() as i32,lang.as_ptr(),threads as i32,collect,cancelled,ptr)};
+        let ret=unsafe{convertit_whisper_run(self.0.as_ptr(),pcm.as_ptr(),pcm.len() as i32,lang.as_ptr(),threads as i32,collect,cancelled,report_progress,ptr)};
         if let Some(e)=state.error{return Err(e);}
         if ret!=0{return Err(detailed(Error::Native(ret)));}
         Ok(state.segments)

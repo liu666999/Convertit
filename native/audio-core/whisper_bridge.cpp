@@ -55,7 +55,12 @@ void log_budget(const char * phase, bool force) {
 extern "C" {
 typedef int (*segment_sink)(void *, int64_t, int64_t, const char *);
 typedef int (*cancel_sink)(void *);
-struct cancel_state { cancel_sink callback; void *opaque; std::thread::id owner; };
+typedef void (*progress_sink)(void *,int);
+struct cancel_state { cancel_sink callback; progress_sink progress; void *opaque; std::thread::id owner; };
+static void on_progress(whisper_context *, whisper_state *, int percent, void *p) {
+    auto *s=static_cast<cancel_state *>(p);
+    if(s->owner==std::this_thread::get_id() && s->progress) s->progress(s->opaque,percent);
+}
 static bool should_abort(void *p) {
     auto *s=static_cast<cancel_state *>(p);
     // The Rust/JNI callback borrows the owner thread's state. Never invoke it from a backend worker.
@@ -121,7 +126,7 @@ __android_log_write(ANDROID_LOG_ERROR,"ConvertItWhisper",e.what());
 #endif
 } catch(...) {stage("Unknown Whisper context release exception");} } }
 int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *language,int threads,
-    segment_sink sink,cancel_sink cancel,void *opaque) {
+    segment_sink sink,cancel_sink cancel,progress_sink progress,void *opaque) {
     set_error("");
     if(!ctx||!pcm||count<=0||!language||threads<=0||!sink)return -1;
     try {
@@ -129,12 +134,14 @@ int convertit_whisper_run(void *ctx,const float *pcm,int count,const char *langu
     params.n_threads=threads;
     params.language=language;
     params.translate=false;
-    params.no_context=false; // retain context within a single native full-audio call
+    params.no_context=true; // clear prior-call prompt; upstream still accumulates context within this call
     params.print_progress=false;
     params.print_realtime=false;
     params.print_timestamps=false;
     params.print_special=false;
-    cancel_state state{cancel,opaque,std::this_thread::get_id()};
+    cancel_state state{cancel,progress,opaque,std::this_thread::get_id()};
+    params.progress_callback=on_progress;
+    params.progress_callback_user_data=&state;
     params.abort_callback=should_abort;
     params.abort_callback_user_data=&state;
     auto *w=static_cast<whisper_context *>(ctx);
