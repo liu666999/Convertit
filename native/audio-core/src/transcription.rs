@@ -202,13 +202,59 @@ pub fn recognize_file(input:&str, recognizer:&mut dyn Recognizer, language:Langu
     ->Result<Vec<Segment>,RecognitionError>{
     recognize_file_with_options(input,recognizer,language,threads,30,false,&mut keep_going,&mut progress)
 }
+/// Each decoded window must preserve text even if a backend returns unusable timing.
+/// Fall back to one cue for that window; do not invent word-level timestamps.
+fn append_window(segments:&mut Vec<Segment>,items:Vec<Segment>,start:u64,end:u64)->bool {
+    let mut normalized=Vec::new();
+    let mut previous=segments.last().map_or(start,|s|s.end_ms).max(start);
+    let mut invalid=false;
+    let mut texts=Vec::new();
+    for item in items {
+        if item.text.trim().is_empty(){continue;}
+        texts.push(item.text.trim().to_owned());
+        let t0=item.start_ms.max(previous).max(start);
+        let t1=item.end_ms.min(end);
+        if t1<=t0 {invalid=true;continue;}
+        normalized.push(Segment{start_ms:t0,end_ms:t1,text:item.text});
+        previous=t1;
+    }
+    if invalid && !texts.is_empty() {
+        let t0=segments.last().map_or(start,|s|s.end_ms).max(start);
+        if end>t0 {segments.push(Segment{start_ms:t0,end_ms:end,text:texts.join(" ")});}
+    } else {segments.extend(normalized);}
+    invalid
+}
+
+#[derive(Default,Debug)]
+struct WindowStats {
+    windows:u64, recognized:u64, empty:u64, quiet:u64, timing_fallback:u64,
+    decoded_ms:u64, last_text_ms:u64,
+    // Only bounded diagnostics; do not retain transcript content.
+    empty_ranges:Vec<(u64,u64)>,
+}
+impl WindowStats {
+    fn summary(&self)->String {
+        let ranges=self.empty_ranges.iter().map(|(a,b)|format!("{:.2}–{:.2}s",*a as f64/1000.0,*b as f64/1000.0)).collect::<Vec<_>>().join(", ");
+        format!("分段 {} · 有文本 {} · 空结果 {} · 静音跳过 {} · 时间戳降级 {} · 实际解码 {:.2}s · 最后文本结束 {:.2}s{}",
+            self.windows,self.recognized,self.empty,self.quiet,self.timing_fallback,self.decoded_ms as f64/1000.0,self.last_text_ms as f64/1000.0,
+            if ranges.is_empty(){String::new()}else{format!(" · 空结果区间（最多8段） {ranges}")})
+    }
+}
 /// Fixed windows preserve the absolute sample timeline. Quiet-window skipping is opt-in,
 /// not speech activity detection; do not use it for quiet or heavily mixed vocals.
 #[cfg(feature="ffmpeg")]
 pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, language:Language,
     threads:u32, chunk_seconds:u32, skip_quiet:bool, mut keep_going:impl FnMut()->bool, mut progress:impl FnMut(u64))
     ->Result<Vec<Segment>,RecognitionError>{
+    recognize_file_with_stats(input,recognizer,language,threads,chunk_seconds,skip_quiet,&mut keep_going,&mut progress)
+        .map(|(segments,_)|segments)
+}
+#[cfg(feature="ffmpeg")]
+fn recognize_file_with_stats(input:&str,recognizer:&mut dyn Recognizer,language:Language,
+    threads:u32,chunk_seconds:u32,skip_quiet:bool,mut keep_going:impl FnMut()->bool,mut progress:impl FnMut(u64))
+    ->Result<(Vec<Segment>,WindowStats),RecognitionError>{
     if !(1..=64).contains(&threads)||!(5..=30).contains(&chunk_seconds){return Err(RecognitionError::InvalidArgument);}
+    let mut stats=WindowStats::default();
     let active=std::cell::RefCell::new(&mut keep_going);
     let mut segments:Vec<Segment>=Vec::new();
     let mut failure=None;
@@ -218,14 +264,19 @@ pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, l
         let start=offset/16;
         let end=offset.saturating_add(pcm.len() as u64)/16;
         if !(active.borrow_mut())(){failure=Some(RecognitionError::Cancelled);return false;}
-        if skip_quiet && pcm.iter().all(|x|x.abs() <= 0.001){progress(end);return true;}
+        stats.windows+=1;
+        if skip_quiet && pcm.iter().all(|x|x.abs() <= 0.001){stats.quiet+=1;progress(end);return true;}
         let result=recognizer.recognize_chunk(pcm,start,language,threads,&mut ||(active.borrow_mut())());
         match result{
             Ok(items)=>{
-                for mut item in items{
-                    item.start_ms=item.start_ms.max(start).max(segments.last().map_or(0,|s|s.end_ms));
-                    item.end_ms=item.end_ms.min(end);
-                    if item.end_ms>item.start_ms && !item.text.trim().is_empty(){segments.push(item);}
+                let before=segments.len();
+                if append_window(&mut segments,items,start,end){stats.timing_fallback+=1;}
+                if segments.len()>before {
+                    stats.recognized+=1;
+                    stats.last_text_ms=segments.last().map_or(0,|s|s.end_ms);
+                } else {
+                    stats.empty+=1;
+                    if stats.empty_ranges.len()<8 {stats.empty_ranges.push((start,end));}
                 }
                 progress(end);true
             }
@@ -234,8 +285,10 @@ pub fn recognize_file_with_options(input:&str, recognizer:&mut dyn Recognizer, l
     },||(active.borrow_mut())());
     if let Some(e)=failure{return Err(e);}
     if !(active.borrow_mut())(){return Err(RecognitionError::Cancelled);}
-    decoded.map_err(|e|RecognitionError::Backend(format!("{e:?}")))?;
-    Ok(segments)
+    let samples=decoded.map_err(|e|RecognitionError::Backend(format!("{e:?}")))?;
+    stats.decoded_ms=samples/16;
+    if samples==0 {return Err(RecognitionError::Backend("音频解码未产生样本".into()));}
+    Ok((segments,stats))
 }
 
 #[cfg(feature="sherpa")]
@@ -372,19 +425,28 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         if engine==0 { let _=whisper::take_dispatch_stats(); }
         let recognition_clock=std::time::Instant::now();
         let shared=std::cell::RefCell::new(&mut env);
-        let segments=recognize_file_with_options(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
+        let (segments,window_stats)=recognize_file_with_stats(&input,backend.as_mut(),language,threads as u32,chunk_seconds as u32,skip_quiet!=0,
             ||shared.borrow_mut().call_method(&callback,"keepGoing","()Z",&[]).and_then(|v|v.z()).unwrap_or(false),
             |ms|{let _=shared.borrow_mut().call_method(&callback,"onProgress","(J)V",&[JValue::Long(ms.min(i64::MAX as u64) as i64)]);}
         ).map_err(|e|format!("{e:?}"))?;
         drop(shared);
         let recognition_ms=recognition_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let mut description=window_stats.summary();
+        if let Ok(info)=crate::ffmpeg::probe(&input) {
+            if let Some(us)=info.duration_us {
+                let estimated=us/1000;
+                if estimated>window_stats.decoded_ms.saturating_add(2000) {
+                    description.push_str(&format!(" · 容器标称时长 {:.2}s，超过实际解码时长；请检查音频源或解码",estimated as f64/1000.0));
+                }
+            }
+        }
         #[cfg(feature="whisper-vulkan")]
         if engine==0 {
             let (cpu,gpu,other,cpu_ns,gpu_ns,other_ns)=whisper::take_dispatch_stats();
-            let description=format!("GGML 提交节点 CPU {cpu} / GPU {gpu} / 其他 {other}；后端调用墙钟耗时 CPU {:.2}ms / GPU {:.2}ms / 其他 {:.2}ms（非 GPU 独占时间）",cpu_ns as f64/1e6,gpu_ns as f64/1e6,other_ns as f64/1e6);
-            let jstr=env.new_string(description).map_err(|e|e.to_string())?;
-            env.call_method(&callback,"onDiagnostics","(Ljava/lang/String;)V",&[JValue::Object(jstr.as_ref())]).map_err(|e|e.to_string())?;
+            description.push_str(&format!(" · GGML 提交节点 CPU {cpu} / GPU {gpu} / 其他 {other}；后端调用墙钟耗时 CPU {:.2}ms / GPU {:.2}ms / 其他 {:.2}ms（非 GPU 独占时间）",cpu_ns as f64/1e6,gpu_ns as f64/1e6,other_ns as f64/1e6));
         }
+        let jstr=env.new_string(description).map_err(|e|e.to_string())?;
+        env.call_method(&callback,"onDiagnostics","(Ljava/lang/String;)V",&[JValue::Object(jstr.as_ref())]).map_err(|e|e.to_string())?;
         let render_clock=std::time::Instant::now();
         let text=render(&segments,format).map_err(|e|format!("{e:?}"))?;
         let render_ms=render_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
@@ -427,5 +489,56 @@ impl Recognizer for sherpa::WhisperContext{
     fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,_language:Language,
         _threads:u32,keep_going:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
         self.recognize_timed(pcm,offset_ms,keep_going)
+    }
+}
+
+#[cfg(all(test,feature="ffmpeg"))]
+mod long_audio_tests {
+    use super::*;
+    struct Fake {calls:Vec<(u64,usize)>,kind:EngineKind}
+    impl Recognizer for Fake {
+        fn kind(&self)->EngineKind{self.kind}
+        fn recognize_chunk(&mut self,pcm:&[f32],offset_ms:u64,_:Language,_:u32,_:&mut dyn FnMut()->bool)->Result<Vec<Segment>,RecognitionError>{
+            self.calls.push((offset_ms,pcm.len()));
+            Ok(vec![Segment{start_ms:offset_ms,end_ms:offset_ms+pcm.len() as u64/16,text:format!("window-{}",self.calls.len())}])
+        }
+    }
+    #[test]
+    fn full_65_second_audio_reaches_every_window() {
+        let dir=std::env::temp_dir().join(format!("convertit-long-speech-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("65s.wav");
+        let frames=65*16000u32;
+        let bytes=frames*2;
+        let mut wav=Vec::new();
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());wav.extend_from_slice(&32000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");wav.extend_from_slice(&bytes.to_le_bytes());
+        for _ in 0..frames {wav.extend_from_slice(&8192i16.to_le_bytes());}
+        std::fs::write(&path,wav).unwrap();
+        for (kind,expected) in [(EngineKind::Whisper,vec![(0,480000),(30000,480000),(60000,80000)]),
+            (EngineKind::SherpaOnnx,vec![(0,480000),(30000,480000),(60000,80000)]),
+            (EngineKind::WhisperOnnx,vec![(0,464000),(29000,464000),(58000,112000)])] {
+            let mut backend=Fake{calls:vec![],kind};
+            let mut progress=0;
+            let (segments,stats)=recognize_file_with_stats(path.to_str().unwrap(),&mut backend,Language::English,2,30,false,||true,|ms|progress=ms).unwrap();
+            assert_eq!(backend.calls,expected);
+            assert_eq!(progress,65000);
+            assert_eq!(stats.decoded_ms,65000);
+            assert_eq!(stats.recognized,3);
+            assert_eq!(segments.last().unwrap().end_ms,65000);
+            assert!(render(&segments,TranscriptFormat::Txt).unwrap().contains("window-3"));
+            assert!(render(&segments,TranscriptFormat::Srt).unwrap().contains("00:01:05,000"));
+        }
+        let _=std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn bad_timestamps_do_not_drop_later_window_text() {
+        let mut segments=vec![Segment{start_ms:0,end_ms:30000,text:"first".into()}];
+        assert!(append_window(&mut segments,vec![Segment{start_ms:0,end_ms:5000,text:"second".into()}],30000,45000));
+        assert_eq!(segments[1],Segment{start_ms:30000,end_ms:45000,text:"second".into()});
     }
 }
