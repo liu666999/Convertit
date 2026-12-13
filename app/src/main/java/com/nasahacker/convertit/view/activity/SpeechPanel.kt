@@ -86,7 +86,13 @@ internal fun SpeechPanel() {
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     val jobs by TaskCenter.jobs.collectAsState()
-    val task = jobs.lastOrNull { it.kind == "识别" && !it.finished }
+    val task = jobs.firstOrNull { it.kind in listOf("识别","性能测试") && !it.finished }
+    val benchmarkJobs = jobs.filter { it.kind == "性能测试" && it.output != null }
+    var benchmarkId by rememberSaveable { mutableStateOf<String?>(null) }
+    val benchmarkJob = benchmarkJobs.firstOrNull { it.id == benchmarkId } ?: benchmarkJobs.lastOrNull()
+    val benchmarkReport = remember(benchmarkJob?.id,benchmarkJob?.output?.value) {
+        benchmarkJob?.output?.value?.let { runCatching { BenchmarkReport.parse(it) }.getOrNull() }
+    }
     val transcripts = jobs.filter { it.kind == "识别" && it.output?.format != null }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val latest = transcripts.firstOrNull { it.id == selectedId } ?: transcripts.lastOrNull()
@@ -100,6 +106,28 @@ internal fun SpeechPanel() {
     var hardwareDialog by rememberSaveable { mutableStateOf(false) }
     var modelActions by rememberSaveable { mutableStateOf(false) }
     var threadDialog by rememberSaveable { mutableStateOf(false) }
+    var benchmarkDialog by rememberSaveable { mutableStateOf(false) }
+    var benchmarkRepeats by rememberSaveable { mutableStateOf(3) }
+    var benchmarkSelection by remember { mutableStateOf(emptySet<SpeechCore.Acceleration>()) }
+    val eligibleBenchmarks = SpeechBenchmark.supported(engine).filter { it in backends &&
+        (it != SpeechCore.Acceleration.VULKAN || vulkanWarning == null) }
+    var pendingReport by rememberSaveable { mutableStateOf<String?>(null) }
+    var reportCsv by rememberSaveable { mutableStateOf(false) }
+    val benchmarkFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val snapshot = pendingReport
+        val csv = reportCsv
+        pendingReport = null
+        if (uri != null && snapshot != null) {
+            exporting = true
+            scope.launch {
+                try {
+                    val output = withContext(Dispatchers.IO) { BenchmarkReport.parse(snapshot).export(context,uri,csv) }
+                    status = "性能报告已导出：$output"
+                } catch (e: Exception) { status = e.message ?: "性能报告导出失败" }
+                finally { exporting = false }
+            }
+        }
+    }
     val selectedName by produceState(initialValue = "",key1 = source) {
         val uri = source
         value = if (uri == null) "" else withContext(Dispatchers.IO) {
@@ -292,12 +320,60 @@ internal fun SpeechPanel() {
                 }
                 }
         }
+        OutlinedButton(modifier = Modifier.fillMaxWidth(),
+            enabled = !busy && !probing && sources.size == 1 && modelId in models && language in languages &&
+                (threads.toIntOrNull() ?: 0) in 1..64 && eligibleBenchmarks.size >= 2,
+            onClick = { benchmarkSelection = eligibleBenchmarks.toSet(); benchmarkDialog = true }) { Text("多后端性能测试") }
+        if (benchmarkDialog) AlertDialog(onDismissRequest = { benchmarkDialog = false },title = { Text("多后端性能测试") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("同一音频、引擎及模型，按轮交替测试。禁用会话复用、计算图缓存、静音过滤和 QNN 性能分析；保留其他识别参数。新建会话不等于系统冷启动。")
+                eligibleBenchmarks.forEach { backend ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = backend in benchmarkSelection,onCheckedChange = { selected ->
+                            benchmarkSelection = if(selected) benchmarkSelection+backend else benchmarkSelection-backend
+                        })
+                        Text(backendLabel(backend))
+                    }
+                }
+                ParameterChoice("每后端重复次数",(1..5).toList(),benchmarkRepeats,true) { benchmarkRepeats = it }
+                Text("预计 ${benchmarkSelection.size*benchmarkRepeats} 次完整识别，失败后端不自动重试。",style = MaterialTheme.typography.bodySmall)
+            } },confirmButton = { TextButton(enabled = !busy && !probing && sources.size == 1 && source != null &&
+                modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 &&
+                benchmarkSelection.count { it in eligibleBenchmarks } >= 2,onClick = {
+                val request = SpeechRequest(requireNotNull(source),modelId,engine,language,threads.toInt(),format,acceleration,
+                    SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),
+                    SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes))
+                val test = SpeechBenchmark(context,request,eligibleBenchmarks.filter { it in benchmarkSelection },benchmarkRepeats)
+                benchmarkDialog = false
+                benchmarkId = TaskCenter.submit("性能测试",selectedName.ifBlank { modelId },test::cancel) { report ->
+                    val result = test.run(report)
+                    TaskCenter.Output(result.json(),summary=result.summary())
+                }
+            }) { Text("开始测试") } },dismissButton = { TextButton(onClick = { benchmarkDialog = false }) { Text("取消") } })
         if (task != null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = { jobs.filter { it.kind == "识别" && !it.finished }.forEach { TaskCenter.cancel(it.id) } },modifier = Modifier.fillMaxWidth()) { Text("取消识别任务") }
+            OutlinedButton(onClick = { jobs.filter { it.kind in listOf("识别","性能测试") && !it.finished }.forEach { TaskCenter.cancel(it.id) } },modifier = Modifier.fillMaxWidth()) { Text("取消识别任务") }
         }
         val visibleStatus = task?.status ?: status.ifBlank { jobs.lastOrNull { it.kind == "识别" }?.status.orEmpty() }
         if (visibleStatus.isNotBlank()) Text(visibleStatus)
+        if (benchmarkJobs.isNotEmpty()) {
+            FeatureSection("基准测试报告","按后端汇总重复测试结果；不比较不同引擎") {
+                ParameterChoice("历史报告",benchmarkJobs,benchmarkJob ?: benchmarkJobs.last(),!busy,display = { it.title+" · "+it.output?.summary.orEmpty() }) { benchmarkId = it.id }
+                benchmarkReport?.let { result ->
+                    Text(result.summary())
+                    result.backends.forEach { backend ->
+                        val stats = result.stats(backend)
+                        Text(backend,style = MaterialTheme.typography.titleSmall)
+                        if (stats != null) Text("成功 ${stats.count}/${result.repetitions} · 解码与推理均值 ${"%.1f".format(java.util.Locale.ROOT,stats.meanMs)}ms · 中位数 ${stats.medianMs}ms · 标准差 ${"%.1f".format(java.util.Locale.ROOT,stats.stddevMs)}ms · 范围 ${stats.minMs}–${stats.maxMs}ms")
+                        result.runs.filter { it.backend == backend && it.error != null }.forEach { Text("第 ${it.round} 轮：${it.error}",style = MaterialTheme.typography.bodySmall) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = !busy,onClick = { pendingReport=result.json(); reportCsv=true; benchmarkFolder.launch(null) }) { Text("导出 CSV") }
+                        OutlinedButton(enabled = !busy,onClick = { pendingReport=result.json(); reportCsv=false; benchmarkFolder.launch(null) }) { Text("导出 JSON") }
+                    }
+                }
+            }
+        }
         latest?.output?.performance?.let { selected ->
             val comparable = transcripts.mapNotNull { it.output?.performance }
                 .filter { it.comparisonKey == selected.comparisonKey && it.audioMs == selected.audioMs }

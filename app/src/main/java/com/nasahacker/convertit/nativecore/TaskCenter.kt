@@ -128,7 +128,10 @@ object TaskCenter {
             if(output.stored) runCatching { AtomicFile(transcript(p.id)).delete() }
             update(p.id) { it.copy(status = "已取消",finished = true,output = null) }
         } else {
-            update(p.id) { it.copy(status = if (output.summary.isBlank()) "已完成" else "已完成 · " + output.summary, finished = true, output = output) }
+            update(p.id) {
+                val prefix = if (p.stopped.get() && it.kind == "性能测试") "已取消（保留已测结果）" else "已完成"
+                it.copy(status = if (output.summary.isBlank()) prefix else "$prefix · " + output.summary, finished = true, output = output)
+            }
         }
     }
     @Synchronized fun readTranscript(id: String): String {

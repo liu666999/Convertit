@@ -46,7 +46,8 @@ import com.nasahacker.convertit.nativecore.TaskCenter
                         if (job.finished) TextButton(onClick = { TaskCenter.remove(job.id) }) { Text("删除记录") }
                         if (job.output?.format != null) Text("识别结果已保存，可在语音识别页面查看")
                         if (job.output?.format == null) job.output?.let { output ->
-                            Text(output.value)
+                            if (job.kind == "性能测试") Text("性能报告已保存，可在语音识别页面查看和导出")
+                            else Text(output.value)
                             if (job.kind in listOf("转换","拼接") && output.value.startsWith("content://")) {
                                 val uri = Uri.parse(output.value)
                                 Row {
