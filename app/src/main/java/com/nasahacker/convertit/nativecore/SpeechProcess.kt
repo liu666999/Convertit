@@ -33,6 +33,7 @@ object SpeechProcess {
     internal const val DIAGNOSTICS = 17
     private const val CONNECTED = 20
     private const val LOST = 21
+    private const val DISCONNECTED = 22
     private val serial = Any()
     // Keep a successful reusable worker bound through the idle window, without
     // keeping a task's reply thread, callback or imported audio alive.
@@ -113,9 +114,9 @@ object SpeechProcess {
         }
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) = event(CONNECTED, service)
-            override fun onServiceDisconnected(name: ComponentName) = event(LOST)
-            override fun onBindingDied(name: ComponentName) = event(LOST)
-            override fun onNullBinding(name: ComponentName) = event(LOST)
+            override fun onServiceDisconnected(name: ComponentName) = event(DISCONNECTED)
+            override fun onBindingDied(name: ComponentName) = event(DISCONNECTED)
+            override fun onNullBinding(name: ComponentName) = event(DISCONNECTED)
         }
         val death = IBinder.DeathRecipient { event(LOST) }
         var binder: IBinder? = null
@@ -128,10 +129,10 @@ object SpeechProcess {
             if (!bound) throw IOException("无法绑定独立语音推理进程")
             val deadline = SystemClock.elapsedRealtime() + 15000
             while (binder == null) {
-                if (callback?.keepGoing() == false) throw InterruptedIOException("识别已取消")
+                if (interrupted || callback?.keepGoing() == false) throw InterruptedIOException("识别已取消")
                 if (SystemClock.elapsedRealtime() >= deadline) throw IOException("语音推理进程启动超时")
                 val msg = next() ?: continue
-                if (msg.what == LOST) throw WorkerLost("语音推理进程启动时退出")
+                if (msg.what == LOST || msg.what == DISCONNECTED) throw WorkerLost("语音推理进程启动时退出")
                 if (msg.what == CONNECTED) binder = msg.obj as IBinder
             }
             val remote = checkNotNull(binder)
@@ -150,16 +151,19 @@ object SpeechProcess {
             val watchdog = SpeechWatchdog(start, stallLimit)
             var timeoutReason: String? = null
             var lastStage = "连接推理进程"
+            var disconnected = false
             while (true) {
                 val now = SystemClock.elapsedRealtime()
+                if (!remote.isBinderAlive) throw WorkerLost(timeoutReason ?: "独立语音推理进程已退出")
                 if (cancelAt == 0L) {
                     timeoutReason = when {
-                        callback?.keepGoing() == false -> null
+                        disconnected -> "语音推理服务连接已断开"
+                        interrupted || callback?.keepGoing() == false -> null
                         command != RUN && now - start > 30000 -> "推理服务操作超时"
                         command == RUN && watchdog.expired(now) -> "识别长时间无阶段或音频进度：$lastStage"
                         else -> null
                     }
-                    if (callback?.keepGoing() == false || timeoutReason != null) {
+                    if (interrupted || callback?.keepGoing() == false || timeoutReason != null) {
                         cancelAt = now
                         callback?.onStage(timeoutReason ?: "正在取消识别")
                         send(CANCEL)
@@ -171,6 +175,7 @@ object SpeechProcess {
                 }
                 val msg = next() ?: continue
                 when (msg.what) {
+                    DISCONNECTED -> { disconnected = true }
                     LOST -> throw WorkerLost(timeoutReason?.let { "$it；独立进程已终止" }
                         ?: "独立语音推理进程异常退出或已终止，请检查日志后重试")
                     DONE -> {
@@ -215,7 +220,7 @@ object SpeechProcess {
                         watchdog.stage(now)
                         callback?.onBackend(msg.data.getInt("backend"))
                     }
-                    REUSED -> callback?.onSessionReused(msg.data.getBoolean("reused"))
+                    REUSED -> if (cancelAt == 0L) callback?.onSessionReused(msg.data.getBoolean("reused"))
                     DIAGNOSTICS -> if (cancelAt == 0L) callback?.onDiagnostics(msg.data.getString("diagnostics").orEmpty())
                 }
             }

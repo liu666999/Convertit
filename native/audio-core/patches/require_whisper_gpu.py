@@ -31,7 +31,7 @@ addition = """extern "C" bool convertit_ggml_vk_memory_budget(int device, size_t
         auto physical = vk_instance.instance.enumeratePhysicalDevices()[vk_instance.device_indices[device]];
         bool supported = false;
         for (const auto & ext : physical.enumerateDeviceExtensionProperties()) {
-            if (std::string(ext.extensionName.data()) == VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) supported = true;
+            if (strcmp(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, ext.extensionName) == 0) supported = true;
         }
         if (!supported) return false;
         vk::PhysicalDeviceMemoryBudgetPropertiesEXT values{};

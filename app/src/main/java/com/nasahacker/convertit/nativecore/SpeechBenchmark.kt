@@ -57,6 +57,7 @@ class SpeechBenchmark(context: Context, private val base: SpeechRequest,
                     check(measured.selected == backend.name) { "会话后端与请求不一致：${measured.selected}" }
                     check(!measured.reused) { "基准测试意外复用了模型会话" }
                     check(measured.audioMs > 0) { "未处理有效音频" }
+                    check(measured.worker.recognitionMs > 0) { "识别耗时低于计时分辨率" }
                     if (key == null) { key = measured.comparisonKey; audioMs = measured.audioMs }
                     if (key != measured.comparisonKey || audioMs != measured.audioMs) {
                         changed = true

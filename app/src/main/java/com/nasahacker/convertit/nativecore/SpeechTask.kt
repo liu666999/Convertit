@@ -76,9 +76,13 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 val initStart = android.os.SystemClock.elapsedRealtime()
                 prepareMs = initStart-start
                 val vulkan = request.acceleration == SpeechCore.Acceleration.VULKAN
-                if(vulkan) VulkanRecovery.begin(context,request.modelId+" ["+request.options.vulkanProfile.name+"]")
                 var workerLost = false
+                var markerOwned = false
                 try {
+                if(vulkan) {
+                    VulkanRecovery.begin(context,request.modelId+" ["+request.options.vulkanProfile.name+"]")
+                    markerOwned = true
+                }
                 val transcript = SpeechProcess.transcribe(context, source, model.model, model.tokens, request.engine,
                     request.language, request.threads, request.format, request.acceleration, request.qnn, if(vulkan) request.options.copy(reuseSession=false) else request.options, cache, profile, object : SpeechCore.Callback {
                         override fun keepGoing() = active()
@@ -106,7 +110,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 } catch (e: SpeechProcess.WorkerLost) {
                     workerLost = true
                     throw e
-                } finally { if(vulkan && !workerLost) VulkanRecovery.finish(context); profile?.deleteRecursively() }
+                } finally { if(markerOwned && !workerLost) VulkanRecovery.finish(context); profile?.deleteRecursively() }
                 }
             }
             }

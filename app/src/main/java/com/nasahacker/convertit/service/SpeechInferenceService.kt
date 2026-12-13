@@ -21,8 +21,9 @@ import java.util.concurrent.atomic.AtomicLong
 class SpeechInferenceService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val monitor = Executors.newSingleThreadScheduledExecutor()
+    private val terminator = Executors.newSingleThreadScheduledExecutor()
     private class Active(val reply: Messenger, val cancelled: AtomicBoolean = AtomicBoolean()) {
-        val death = IBinder.DeathRecipient { Process.killProcess(Process.myPid()) }
+        val death = IBinder.DeathRecipient { terminateIfRunning() }
         @Volatile var finished = false
         val peakPss = AtomicLong(0)
         fun samplePss(): Long {
@@ -76,7 +77,7 @@ class SpeechInferenceService : Service() {
             if (running.reply.binder != reply.binder) return
             if (running.cancelled.compareAndSet(false,true)) {
                 // Independent of native worker and main handler after cancellation is accepted.
-                running.cancellationDeadline = monitor.schedule({ running.terminateIfRunning() },10,TimeUnit.SECONDS)
+                running.cancellationDeadline = terminator.schedule({ running.terminateIfRunning() },10,TimeUnit.SECONDS)
             }
             if (msg.what == SpeechProcess.TERMINATE) {
                 Log.w("ConvertItSpeech","Terminating unresponsive inference process on client request")
@@ -136,6 +137,11 @@ class SpeechInferenceService : Service() {
                 Log.e("ConvertItSpeech","Native runtime unavailable",e)
                 code = SpeechProcess.ERROR
                 Bundle().apply { putString("error",(e.message ?: "原生运行库加载失败").take(8192)) }
+            } catch (fatal: Throwable) {
+                // Unexpected VM/native-wrapper failure: do not leave a live Binder with no task result.
+                Log.e("ConvertItSpeech","Fatal inference worker failure",fatal)
+                Process.killProcess(Process.myPid())
+                throw fatal
             }
             running.finish()
             val reset = code == SpeechProcess.ERROR && command == SpeechProcess.RUN &&
@@ -194,7 +200,8 @@ class SpeechInferenceService : Service() {
             SpeechCore.HtpPerformance.entries[data.getInt("performance")],
             data.getBoolean("graphCache"),data.getBoolean("profiling"))
         val options = SpeechCore.RecognitionOptions(data.getInt("chunk"),data.getBoolean("quiet"),
-            data.getBoolean("reuse"),data.getBoolean("timestamps"),SpeechCore.ChineseScript.entries[data.getInt("script")])
+            data.getBoolean("reuse"),data.getBoolean("timestamps"),SpeechCore.ChineseScript.entries[data.getInt("script")],
+            VulkanProfile.entries[data.getInt("vulkanProfile")],data.getInt("stallMinutes"))
         var lastProgress = 0L
         var lastProcessed = 0L
         var sentProcessed = 0L
@@ -245,7 +252,11 @@ class SpeechInferenceService : Service() {
         // let native code continue accessing files after the client unbinds.
         if (active != null) Process.killProcess(Process.myPid())
         monitor.shutdownNow()
+        terminator.shutdownNow()
         worker.shutdown()
         super.onDestroy()
+        // This private service owns the entire native session lifetime. Never leave
+        // native GPU globals or model caches resident after its final unbind.
+        Process.killProcess(Process.myPid())
     }
 }

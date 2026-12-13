@@ -74,7 +74,17 @@ object SpeechCore {
     @JvmStatic private external fun releaseSessionNative()
     private fun releaseOnWorker() { try { releaseSessionNative() } catch (_: LinkageError) {} }
     fun releaseSession() {
-        worker.submit { idleRelease?.cancel(false); idleRelease = null; releaseOnWorker() }.get()
+        // No previous native load is required for a fresh service's RELEASE command.
+        try { System.loadLibrary("convertit_audio_core") } catch (_: LinkageError) { return }
+        val task = worker.submit { idleRelease?.cancel(false); idleRelease = null; releaseOnWorker() }
+        var interrupted = false
+        try {
+            while (true) {
+                try { task.get(); return }
+                catch (_: InterruptedException) { interrupted = true }
+                catch (e: ExecutionException) { throw (e.cause ?: e) }
+            }
+        } finally { if (interrupted) Thread.currentThread().interrupt() }
     }
     interface Callback {
         fun keepGoing(): Boolean
