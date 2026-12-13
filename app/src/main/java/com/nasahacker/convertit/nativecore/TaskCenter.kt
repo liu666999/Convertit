@@ -41,8 +41,8 @@ object TaskCenter {
         try { stream.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
         catch (e: Exception) { atomic.failWrite(stream); throw e }
     }
-    private fun stored(id: String, output: Output): Output {
-        if (output.format == null || output.stored) return output
+    private fun stored(id: String, kind: String, output: Output): Output {
+        if ((output.format == null && kind != "性能测试") || output.stored) return output
         write(id, output.value)
         return output.copy(value = "", stored = true)
     }
@@ -55,11 +55,16 @@ object TaskCenter {
             runCatching {
                 val item = array.getJSONObject(i)
                 val id = item.getString("id")
+                val kind = item.getString("kind")
                 val format = item.optString("format").takeIf { it.isNotEmpty() }?.let { SpeechCore.Format.valueOf(it) }
                 val performance = item.optJSONObject("performance")?.let { runCatching { SpeechPerformance.fromJson(it) }.getOrNull() }
-                val output = if (item.optBoolean("stored") && format != null && transcript(id).isFile) Output("",format,true,item.optString("summary"),performance)
-                    else if (item.has("value") && !item.optBoolean("stored")) stored(id,Output(item.getString("value"),format,summary = item.optString("summary"),performance = performance)) else null
-                Job(id,item.getString("kind"),item.getString("title"),
+                val output = if (item.optBoolean("stored") && (format != null || kind == "性能测试") &&
+                    runCatching { AtomicFile(transcript(id)).openRead().use { true } }.getOrDefault(false))
+                    Output("",format,true,item.optString("summary"),performance)
+                    else if (item.has("value") && !item.optBoolean("stored"))
+                        stored(id,kind,Output(item.getString("value"),format,summary = item.optString("summary"),performance = performance))
+                    else null
+                Job(id,kind,item.getString("title"),
                     if (item.optBoolean("finished")) item.getString("status") else "进程终止，任务中断",true,output)
             }.getOrNull()
         }
@@ -111,13 +116,19 @@ object TaskCenter {
             if (p.stopped.get()) update(p.id) { it.copy(status = "已取消", finished = true) }
             else {
                 update(p.id) { it.copy(status = "运行中") }
-                val output = stored(p.id,p.work { message -> update(p.id) { if (it.finished) it else it.copy(status = message) } })
+                val result = p.work { message -> update(p.id) { if (it.finished) it else it.copy(status = message) } }
+                val kind = state.value.firstOrNull { it.id == p.id }?.kind ?: error("任务记录不存在")
+                val output = stored(p.id,kind,result)
                 complete(p,output)
             }
         } catch (e: Exception) {
             update(p.id) { it.copy(status = if (p.stopped.get()) "已取消" else e.message ?: "失败", finished = true) }
         } catch (e: LinkageError) {
             update(p.id) { it.copy(status = "原生库不可用", finished = true) }
+        } catch (e: AssertionError) {
+            // A single assertion failure must not silently stop the FIFO consumer.
+            android.util.Log.e("ConvertItTasks","Task assertion failed",e)
+            update(p.id) { it.copy(status = "任务内部检查失败", finished = true) }
         } finally { synchronized(this) { controls.remove(p.id) } }
     }
     @Synchronized private fun complete(p: Pending,output: Output) {
@@ -133,6 +144,11 @@ object TaskCenter {
                 it.copy(status = if (output.summary.isBlank()) prefix else "$prefix · " + output.summary, finished = true, output = output)
             }
         }
+    }
+    @Synchronized fun readBenchmark(id: String): String {
+        val job = state.value.firstOrNull { it.id == id && it.kind == "性能测试" } ?: error("性能报告已删除")
+        val output = job.output ?: error("性能报告不可用")
+        return if (output.stored) AtomicFile(transcript(id)).readFully().toString(Charsets.UTF_8) else output.value
     }
     @Synchronized fun readTranscript(id: String): String {
         val output = state.value.firstOrNull { it.id == id }?.output ?: error("结果已删除")

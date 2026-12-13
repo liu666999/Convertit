@@ -80,8 +80,11 @@ internal fun SpeechPanel() {
     var models by remember { mutableStateOf(emptyList<String>()) }
     var threads by rememberSaveable { mutableStateOf(preferences.number("threads",4).coerceIn(1,64).toString()) }
     LaunchedEffect(engine,acceleration,language,format,threads,strategy,precision,performance,graphCache,profiling,chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,vulkanProfile,stallMinutes,probing) {
-        if (!probing && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 && acceleration in backends)
-            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps && timestampSupported,chineseScript,vulkanProfile,stallMinutes))
+        // Persist requested options, not the current probe's effective capabilities.
+        // Starting inference is still gated by successful detection.
+        if (language in languages && (threads.toIntOrNull() ?: 0) in 1..64 &&
+            acceleration in (SpeechBenchmark.supported(engine)+SpeechCore.Acceleration.AUTO))
+            preferences.save(engine,acceleration,language,format,threads.toInt(),SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),SpeechCore.RecognitionOptions(chunkSeconds,skipQuiet,reuseSession,whisperTimestamps,chineseScript,vulkanProfile,stallMinutes))
     }
     var result by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -90,8 +93,12 @@ internal fun SpeechPanel() {
     val benchmarkJobs = jobs.filter { it.kind == "性能测试" && it.output != null }
     var benchmarkId by rememberSaveable { mutableStateOf<String?>(null) }
     val benchmarkJob = benchmarkJobs.firstOrNull { it.id == benchmarkId } ?: benchmarkJobs.lastOrNull()
-    val benchmarkReport = remember(benchmarkJob?.id,benchmarkJob?.output?.value) {
-        benchmarkJob?.output?.value?.let { runCatching { BenchmarkReport.parse(it) }.getOrNull() }
+    val benchmarkReport by produceState<BenchmarkReport?>(initialValue = null,key1 = benchmarkJob?.id) {
+        value = null
+        val id = benchmarkJob?.id
+        if (id != null) value = withContext(Dispatchers.IO) {
+            runCatching { BenchmarkReport.parse(TaskCenter.readBenchmark(id)) }.getOrNull()
+        }
     }
     val transcripts = jobs.filter { it.kind == "识别" && it.output?.format != null }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,7 +128,7 @@ internal fun SpeechPanel() {
             exporting = true
             scope.launch {
                 try {
-                    val output = withContext(Dispatchers.IO) { BenchmarkReport.parse(snapshot).export(context,uri,csv) }
+                    val output = withContext(Dispatchers.IO) { BenchmarkReport.parse(TaskCenter.readBenchmark(snapshot)).export(context,uri,csv) }
                     status = "性能报告已导出：$output"
                 } catch (e: Exception) { status = e.message ?: "性能报告导出失败" }
                 finally { exporting = false }
@@ -140,6 +147,9 @@ internal fun SpeechPanel() {
     var revision by remember { mutableStateOf(0) }
     val downloaded = jobs.filter { it.kind == "模型下载" && it.finished }.map { it.id }
     var modelLoadError by remember { mutableStateOf<String?>(null) }
+    val modelQuery = Triple(engine,revision,downloaded)
+    var loadedModelQuery by remember { mutableStateOf<Triple<SpeechCore.Engine,Int,List<String>>?>(null) }
+    val modelsReady = loadedModelQuery == modelQuery
     LaunchedEffect(engine, revision, downloaded) {
         val selectedEngine = engine
         val loaded = withContext(Dispatchers.IO) {
@@ -149,14 +159,20 @@ internal fun SpeechPanel() {
         modelLoadError = loaded.exceptionOrNull()?.message
         val saved = preferences.model(selectedEngine)
         modelId = saved.takeIf { it in models } ?: models.firstOrNull().orEmpty()
+        loadedModelQuery = modelQuery
     }
+    var loadedResultId by remember { mutableStateOf<String?>(null) }
+    val resultReady = latest != null && loadedResultId == latest.id
     LaunchedEffect(latest?.id) {
+        loadedResultId = null
         result = ""
         latest?.let { job ->
             try {
                 result = withContext(Dispatchers.IO) { TaskCenter.readTranscript(job.id) }
                 resultFormat = job.output!!.format!!
-            } catch (e: Exception) { status = e.message ?: "读取失败" }
+                loadedResultId = job.id
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { status = e.message ?: "读取失败" }
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { selected ->
@@ -204,10 +220,11 @@ internal fun SpeechPanel() {
         EngineTile("Whisper-ONNX","CPU / QNN · 实验性 GPU / NPU",engine == SpeechCore.Engine.WHISPER_ONNX,!busy,Modifier.fillMaxWidth()) {
             engine = SpeechCore.Engine.WHISPER_ONNX; acceleration = SpeechCore.Acceleration.AUTO
         }
-        if (models.isEmpty()) ParameterRow("离线模型",if(modelLoadError == null) "尚未安装 · 管理模型" else "模型目录读取失败",!busy) { modelActions = true }
+        if (!modelsReady) Text("正在读取当前引擎的模型…",style = MaterialTheme.typography.bodySmall)
+        else if (models.isEmpty()) ParameterRow("离线模型",if(modelLoadError == null) "尚未安装 · 管理模型" else "模型目录读取失败",!busy) { modelActions = true }
         else ParameterChoice("离线模型",models,modelId,!busy) { modelId = it; preferences.saveModel(engine,it) }
         modelLoadError?.let { Text(it,color = MaterialTheme.colorScheme.error,style = MaterialTheme.typography.bodySmall) }
-        if (models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
+        if (modelsReady && models.isNotEmpty()) TextButton(enabled = !busy,onClick = { modelActions = !modelActions }) { Text(if (modelActions) "收起模型管理" else "下载 / 导入 / 删除模型") }
         if (modelActions) FeatureSection("模型管理",when(engine) { SpeechCore.Engine.SHERPA -> "SenseVoice · ONNX 模型及词表"; SpeechCore.Engine.WHISPER_ONNX -> "Whisper · 编码器、解码器及词表"; else -> "Whisper · GGML 模型" }) {
             ModelStoragePanel(engine,modelId,!busy,revision) { revision++ }
             ModelImportPanel(engine,!busy) { revision++ }
@@ -299,7 +316,7 @@ internal fun SpeechPanel() {
                 OutlinedTextField(threads,{ threads = it.filter(Char::isDigit).take(2) },label = { Text("线程数（1–64）") },singleLine = true)
             } },confirmButton = { TextButton(enabled = (threads.toIntOrNull() ?: 0) in 1..64,onClick = { threadDialog = false }) { Text("确定") } })
         ParameterChoice("输出格式",SpeechCore.Format.entries,format,!busy) { format = it }
-        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && (acceleration != SpeechCore.Acceleration.VULKAN || vulkanWarning == null) && acceleration in backends && source != null && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
+        PrimaryAction(if(sources.size > 1) "开始批量识别（${sources.size}）" else "开始识别",!busy && !probing && (acceleration != SpeechCore.Acceleration.VULKAN || vulkanWarning == null) && acceleration in backends && source != null && modelsReady && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64) {
                 preferences.saveModel(engine,modelId)
                 val selectedSources = sources.toList()
                 selectedSources.forEachIndexed { index, uri ->
@@ -321,7 +338,7 @@ internal fun SpeechPanel() {
                 }
         }
         OutlinedButton(modifier = Modifier.fillMaxWidth(),
-            enabled = !busy && !probing && sources.size == 1 && modelId in models && language in languages &&
+            enabled = !busy && !probing && sources.size == 1 && modelsReady && modelId in models && language in languages &&
                 (threads.toIntOrNull() ?: 0) in 1..64 && eligibleBenchmarks.size >= 2,
             onClick = { benchmarkSelection = eligibleBenchmarks.toSet(); benchmarkDialog = true }) { Text("多后端性能测试") }
         if (benchmarkDialog) AlertDialog(onDismissRequest = { benchmarkDialog = false },title = { Text("多后端性能测试") },
@@ -338,7 +355,7 @@ internal fun SpeechPanel() {
                 ParameterChoice("每后端重复次数",(1..5).toList(),benchmarkRepeats,true) { benchmarkRepeats = it }
                 Text("预计 ${benchmarkSelection.size*benchmarkRepeats} 次完整识别，失败后端不自动重试。",style = MaterialTheme.typography.bodySmall)
             } },confirmButton = { TextButton(enabled = !busy && !probing && sources.size == 1 && source != null &&
-                modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 &&
+                modelsReady && modelId in models && language in languages && (threads.toIntOrNull() ?: 0) in 1..64 &&
                 benchmarkSelection.count { it in eligibleBenchmarks } >= 2,onClick = {
                 val request = SpeechRequest(requireNotNull(source),modelId,engine,language,threads.toInt(),format,acceleration,
                     SpeechCore.QnnOptions(strategy,precision,performance,graphCache,profiling),
@@ -368,8 +385,8 @@ internal fun SpeechPanel() {
                         result.runs.filter { it.backend == backend && it.error != null }.forEach { Text("第 ${it.round} 轮：${it.error}",style = MaterialTheme.typography.bodySmall) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = !busy,onClick = { pendingReport=result.json(); reportCsv=true; benchmarkFolder.launch(null) }) { Text("导出 CSV") }
-                        OutlinedButton(enabled = !busy,onClick = { pendingReport=result.json(); reportCsv=false; benchmarkFolder.launch(null) }) { Text("导出 JSON") }
+                        OutlinedButton(enabled = !busy,onClick = { pendingReport=benchmarkJob?.id; reportCsv=true; benchmarkFolder.launch(null) }) { Text("导出 CSV") }
+                        OutlinedButton(enabled = !busy,onClick = { pendingReport=benchmarkJob?.id; reportCsv=false; benchmarkFolder.launch(null) }) { Text("导出 JSON") }
                     }
                 }
             }
@@ -395,14 +412,19 @@ internal fun SpeechPanel() {
         }
         FeatureSection("识别结果","编辑、保存并导出文本或字幕") {
         if (transcripts.isNotEmpty()) ParameterChoice("历史结果", transcripts, latest ?: transcripts.last(), !busy,display = { it.title }) { selectedId = it.id }
-        OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy)
-        OutlinedButton(enabled = !busy && latest != null, onClick = {
+        OutlinedTextField(result, { result = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), label = { Text("识别结果（可编辑）") }, enabled = !busy && resultReady)
+        OutlinedButton(enabled = !busy && resultReady, onClick = {
             val id = latest!!.id; val snapshot = result
-            scope.launch { try { withContext(Dispatchers.IO) { TaskCenter.saveTranscript(id,snapshot) }; status = "已保存修改" } catch (e: Exception) { status = e.message ?: "保存失败" } }
+            exporting = true
+            scope.launch {
+                try { withContext(Dispatchers.IO) { TaskCenter.saveTranscript(id,snapshot) }; status = "已保存修改" }
+                catch (e: Exception) { status = e.message ?: "保存失败" }
+                finally { exporting = false }
+            }
         }) { Text("保存修改") }
         if(scriptChoices.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             scriptChoices.filter { it != SpeechCore.ChineseScript.ORIGINAL }.forEach { target ->
-                OutlinedButton(enabled = !busy && result.isNotBlank(),onClick = {
+                OutlinedButton(enabled = !busy && resultReady && result.isNotBlank(),onClick = {
                     val snapshot = result
                     exporting = true
                     scope.launch {
@@ -415,12 +437,12 @@ internal fun SpeechPanel() {
                 },modifier = Modifier.weight(1f)) { Text(if(target == SpeechCore.ChineseScript.SIMPLIFIED) "转简体" else "转繁体") }
             }
         }
-        OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = !busy && result.isNotBlank(),onClick = {
+        OutlinedButton(modifier = Modifier.fillMaxWidth(),enabled = !busy && resultReady && result.isNotBlank(),onClick = {
             val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("识别结果",result))
             status = "已复制识别结果"
         }) { Text("复制结果") }
-        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && result.isNotBlank(), onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && resultReady && result.isNotBlank(), onClick = {
             exportFormat = resultFormat; offsetText = "0"; exportDialog = true
         }) { Text("导出文本 / 字幕") }
         if (exportDialog) AlertDialog(onDismissRequest = { exportDialog = false },title = { Text("导出设置") },

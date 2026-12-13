@@ -48,11 +48,12 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 // Model metadata identity is not a cryptographic verification of model bytes.
                 val modelFiles = listOfNotNull(model.model, model.tokens,
                     File(model.model.parentFile,"decoder.onnx").takeIf { request.engine == SpeechCore.Engine.WHISPER_ONNX })
+                val packageInfo = context.packageManager.getPackageInfo(context.packageName,0)
                 val identity = listOf(input.sha256.orEmpty(),request.engine.name,request.modelId,
                     request.language.name,request.threads.toString(),request.format.name,
                     request.options.chunkSeconds.toString(),request.options.skipQuietChunks.toString(),
                     request.options.whisperTimestamps.toString(),request.options.chineseScript.name,
-                    context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty(),
+                    packageInfo.versionName.orEmpty(),packageInfo.lastUpdateTime.toString(),
                     android.os.Build.FINGERPRINT) + modelFiles.map { it.name+":"+it.length()+":"+it.lastModified() }
                 comparisonKey = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(identity.joinToString("\u0000").toByteArray(Charsets.UTF_8))
