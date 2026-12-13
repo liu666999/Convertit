@@ -127,12 +127,12 @@ data class BenchmarkReport(val engine: String,val model: String,val repetitions:
         }
         val lines = mutableListOf(listOf("engine","model","round","requested","selected","profile","status","error",
             "audio_ms","prepare_ms","init_ms","decode_recognition_ms","render_ms","write_ms","worker_ms","total_ms",
-            "recognition_realtime","end_to_end_realtime","sampled_peak_pss_kib","comparison_key").joinToString(","))
+            "recognition_realtime","end_to_end_realtime","sampled_peak_pss_kib","comparison_key","backend_diagnostics").joinToString(","))
         runs.forEach { r ->
             val m=r.metric
             lines += listOf(engine,model,r.round,r.backend,m?.selected,m?.profile,if(m!=null)"success" else "failed_or_skipped",r.error,
                 m?.audioMs,m?.prepareMs,m?.worker?.initMs,m?.worker?.recognitionMs,m?.worker?.renderMs,m?.worker?.writeMs,m?.worker?.workerMs,m?.totalMs,
-                m?.realtime,m?.endToEndRealtime,m?.worker?.sampledPeakPssKiB,m?.comparisonKey).joinToString(",") { cell(it) }
+                m?.realtime,m?.endToEndRealtime,m?.worker?.sampledPeakPssKiB,m?.comparisonKey,m?.backendDiagnostics).joinToString(",") { cell(it) }
         }
         return lines.joinToString("\r\n")+"\r\n"
     }

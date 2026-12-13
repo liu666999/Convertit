@@ -387,6 +387,7 @@ internal fun SpeechPanel() {
                     val speed = metric.realtime?.let { "%.2f×".format(java.util.Locale.ROOT,it) } ?: "—"
                     val totalSpeed = metric.endToEndRealtime?.let { "%.2f×".format(java.util.Locale.ROOT,it) } ?: "—"
                     Text("识别倍率 $speed · 端到端 $totalSpeed · 总耗时 ${metric.totalMs}ms · 采样峰值PSS ${metric.worker.sampledPeakPssKiB/1024}MiB")
+                    if (metric.backendDiagnostics.isNotBlank()) Text(metric.backendDiagnostics,style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                 }
                 if (comparable.size == 1) Text("使用相同音频与模型、保持识别参数不变，手动选择另一个可用后端后再次识别即可对比。",style = MaterialTheme.typography.bodySmall)

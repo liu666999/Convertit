@@ -118,7 +118,7 @@ class SpeechTask(context: Context, private val request: SpeechRequest) {
                 performance = SpeechPerformance(comparisonKey,request.engine.name,request.modelId,request.acceleration.name,
                     backend?.name ?: "UNKNOWN",reused,if(request.acceleration == SpeechCore.Acceleration.VULKAN)
                         request.options.vulkanProfile.name else if(request.acceleration in listOf(SpeechCore.Acceleration.QNN_GPU,SpeechCore.Acceleration.QNN_HTP))
-                        request.qnn.toString() else "",processed,total,prepareMs,it)
+                        request.qnn.toString() else "",processed,total,prepareMs,it,diagnostics)
                 diagnostics = listOf(diagnostics,"原生初始化 "+it.initMs+"ms","解码与推理 "+it.recognitionMs+"ms",
                     "字幕生成 "+it.renderMs+"ms","写入 "+it.writeMs+"ms","采样峰值PSS "+it.sampledPeakPssKiB/1024+"MiB")
                     .filter { it.isNotBlank() }.joinToString(" · ")

@@ -60,16 +60,23 @@ vk_source.write_text(vk_text.replace(anchor, addition + anchor), encoding="utf-8
 scheduler = Path(sys.argv[1]) / "ggml" / "src" / "ggml-backend.cpp"
 sched = scheduler.read_text(encoding="utf-8")
 anchor = "static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {"
-addition = """static thread_local uint64_t convertit_dispatch_counts[3] = {0,0,0};
-extern "C" void convertit_ggml_dispatch_stats(uint64_t * cpu, uint64_t * gpu, uint64_t * other) {
+addition = """#include <chrono>
+static thread_local uint64_t convertit_dispatch_counts[3] = {0,0,0};
+static thread_local uint64_t convertit_dispatch_ns[3] = {0,0,0};
+extern "C" void convertit_ggml_dispatch_stats(uint64_t * cpu, uint64_t * gpu, uint64_t * other, uint64_t * cpu_ns, uint64_t * gpu_ns, uint64_t * other_ns) {
     if (cpu) *cpu = convertit_dispatch_counts[0];
     if (gpu) *gpu = convertit_dispatch_counts[1];
     if (other) *other = convertit_dispatch_counts[2];
+    if (cpu_ns) *cpu_ns = convertit_dispatch_ns[0];
+    if (gpu_ns) *gpu_ns = convertit_dispatch_ns[1];
+    if (other_ns) *other_ns = convertit_dispatch_ns[2];
     for (auto & count : convertit_dispatch_counts) count = 0;
+    for (auto & ns : convertit_dispatch_ns) ns = 0;
 }
-static void convertit_record_dispatch(ggml_backend_t backend, const struct ggml_cgraph * graph) {
+static void convertit_record_dispatch(ggml_backend_t backend, const struct ggml_cgraph * graph, uint64_t elapsed_ns) {
     const auto type = ggml_backend_dev_type(ggml_backend_get_device(backend));
     const int index = type == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : type == GGML_BACKEND_DEVICE_TYPE_GPU ? 1 : 2;
+    convertit_dispatch_ns[index] += elapsed_ns;
     for (int n = 0; n < graph->n_nodes; ++n) {
         const auto op = graph->nodes[n]->op;
         if (op != GGML_OP_NONE && op != GGML_OP_VIEW && op != GGML_OP_RESHAPE &&
@@ -86,5 +93,8 @@ for graph, indent in (("&split->graph", "            "), ("&gv", "              
            + indent + "if (ec != GGML_STATUS_SUCCESS) {\n" + indent + "    return ec;\n" + indent + "}")
     if sched.count(old) != 1:
         raise SystemExit("Pinned ggml compute anchor missing or ambiguous: " + graph)
-    sched = sched.replace(old, old + "\n" + indent + "convertit_record_dispatch(split_backend, " + graph + ");")
+    timed = (indent + "const auto convertit_start = std::chrono::steady_clock::now();\n"
+             + old + "\n" + indent + "convertit_record_dispatch(split_backend, " + graph
+             + ", static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - convertit_start).count()));")
+    sched = sched.replace(old, timed)
 scheduler.write_text(sched, encoding="utf-8")

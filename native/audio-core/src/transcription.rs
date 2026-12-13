@@ -380,8 +380,8 @@ pub extern "system" fn Java_com_nasahacker_convertit_nativecore_SpeechCore_trans
         let recognition_ms=recognition_clock.elapsed().as_millis().min(i64::MAX as u128) as i64;
         #[cfg(feature="whisper-vulkan")]
         if engine==0 {
-            let (cpu,gpu,other)=whisper::take_dispatch_stats();
-            let description=format!("GGML 调度提交节点 CPU {cpu} / GPU {gpu} / 其他 {other}（非硬件利用率）");
+            let (cpu,gpu,other,cpu_ns,gpu_ns,other_ns)=whisper::take_dispatch_stats();
+            let description=format!("GGML 提交节点 CPU {cpu} / GPU {gpu} / 其他 {other}；后端调用墙钟耗时 CPU {:.2}ms / GPU {:.2}ms / 其他 {:.2}ms（非 GPU 独占时间）",cpu_ns as f64/1e6,gpu_ns as f64/1e6,other_ns as f64/1e6);
             let jstr=env.new_string(description).map_err(|e|e.to_string())?;
             env.call_method(&callback,"onDiagnostics","(Ljava/lang/String;)V",&[JValue::Object(jstr.as_ref())]).map_err(|e|e.to_string())?;
         }
